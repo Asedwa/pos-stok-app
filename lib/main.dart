@@ -1,21 +1,60 @@
+import 'dart:io';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:pos_stok_app/app/app_shell.dart';
 import 'package:pos_stok_app/core/providers/app_providers.dart';
+import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
 import 'package:pos_stok_app/features/auth/presentation/login_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  final docsDir = await getApplicationDocumentsDirectory();
+  final localEngine = LocalStorageEngine(
+    storageFile: File('${docsDir.path}/pos_stok_local_data.json'),
+  );
+  await localEngine.load();
+
+  var firebaseReady = false;
   try {
     await Firebase.initializeApp();
     FirebaseFirestore.instance.settings =
         const Settings(persistenceEnabled: true);
-    runApp(const ProviderScope(child: PosStokApp()));
-  } on Object catch (error) {
-    runApp(FirebaseSetupApp(errorMessage: error.toString()));
+    firebaseReady = true;
+  } on Object {
+    firebaseReady = false;
+  }
+
+  if (firebaseReady) {
+    runApp(
+      ProviderScope(
+        overrides: [
+          localStorageEngineProvider.overrideWithValue(localEngine),
+        ],
+        child: const PosStokApp(),
+      ),
+    );
+  } else {
+    runApp(
+      ProviderScope(
+        overrides: [
+          isLocalModeProvider.overrideWithValue(true),
+          localStorageEngineProvider.overrideWithValue(localEngine),
+          productRepositoryProvider.overrideWithValue(
+            LocalProductRepository(localEngine),
+          ),
+          saleRepositoryProvider.overrideWithValue(
+            LocalSaleRepository(localEngine),
+          ),
+          authRepositoryProvider.overrideWithValue(LocalAuthRepository()),
+        ],
+        child: const PosStokApp(),
+      ),
+    );
   }
 }
 

@@ -26,6 +26,80 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   String? _thresholdSuccess;
   String? _signOutError;
   bool _isSigningOut = false;
+  bool _isTransferring = false;
+  String? _transferSuccess;
+  String? _transferError;
+
+  Future<void> _exportSyncFile() async {
+    final engine = ref.read(localStorageEngineProvider);
+    if (engine == null || _isTransferring) return;
+    setState(() {
+      _isTransferring = true;
+      _transferSuccess = null;
+      _transferError = null;
+    });
+    try {
+      final path = await ref.read(syncFileTransferServiceProvider).exportLocalData(
+            engine: engine,
+            devicePlatform: ref.read(devicePlatformProvider),
+          );
+      if (!mounted) return;
+      setState(() {
+        if (path != null) {
+          _transferSuccess =
+              'Aktarım dosyası hazırlandı (${engine.currentProducts().length} ürün, ${engine.currentSales().length} satış).';
+        }
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _transferError = 'Dışa aktarma başarısız: $error';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isTransferring = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _importSyncFile() async {
+    final engine = ref.read(localStorageEngineProvider);
+    if (engine == null || _isTransferring) return;
+    setState(() {
+      _isTransferring = true;
+      _transferSuccess = null;
+      _transferError = null;
+    });
+    try {
+      final result = await ref
+          .read(syncFileTransferServiceProvider)
+          .importIntoLocal(engine: engine);
+      if (!mounted) return;
+      setState(() {
+        if (result != null) {
+          _transferSuccess = result.summaryMessage;
+        }
+      });
+    } on FormatException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _transferError = error.message;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _transferError = 'İçe aktarma başarısız: $error';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isTransferring = false;
+        });
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -106,6 +180,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final email = widget.currentUser?.email ?? '';
     final platform = ref.watch(devicePlatformProvider);
     final threshold = ref.watch(defaultLowStockThresholdProvider);
+    final isLocalMode = ref.watch(isLocalModeProvider);
+    final localEngine = ref.watch(localStorageEngineProvider);
 
     return Scaffold(
       body: SafeArea(
@@ -161,14 +237,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Cloud Firestore Senkronizasyonu',
+                                  isLocalMode
+                                      ? 'Yerel Depolama (Bulut Gerekmez)'
+                                      : 'Cloud Firestore Senkronizasyonu',
                                   style: theme.textTheme.titleSmall?.copyWith(
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Değişiklikler cihazda saklanır ve bağlantı olduğunda otomatik eşitlenir.',
+                                  isLocalMode
+                                      ? 'Ürünler ve satışlar bu cihazda kalıcı olarak saklanır. Aşağıdaki dosya aktarımı ile telefon ve PC arasında eşitleyebilirsiniz.'
+                                      : 'Değişiklikler cihazda saklanır ve bağlantı olduğunda otomatik eşitlenir.',
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: colors.onSurfaceVariant,
                                   ),
@@ -196,7 +276,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 const SizedBox(width: 6),
                                 Flexible(
                                   child: Text(
-                                    'Çevrimdışı Öncelikli Aktif',
+                                    isLocalMode
+                                        ? 'Yerel Mod Aktif'
+                                        : 'Çevrimdışı Öncelikli Aktif',
                                     style: theme.textTheme.labelMedium?.copyWith(
                                       color: colors.onPrimaryContainer,
                                       fontWeight: FontWeight.w600,
@@ -210,6 +292,60 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ],
                   ),
+                  if (localEngine != null) ...[
+                    const SizedBox(height: 12),
+                    _SectionCard(
+                      title: 'Dosya ile Aktarım (Telefon ↔ PC)',
+                      icon: Icons.swap_horiz_outlined,
+                      children: [
+                        Text(
+                          'Telefonunuzda eklediğiniz ürünleri ve satışları tek bir .json dosyası olarak dışa aktarın; PC veya başka cihazda içe aktardığınızda yeni ürünler eklenir ve yeni satışlar stoktan otomatik düşülür.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              onPressed:
+                                  _isTransferring ? null : _exportSyncFile,
+                              icon: const Icon(Icons.upload_file_outlined),
+                              label: const Text('Dosya Oluştur / Paylaş'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed:
+                                  _isTransferring ? null : _importSyncFile,
+                              icon: const Icon(Icons.download_outlined),
+                              label: const Text('Dosyadan İçe Aktar'),
+                            ),
+                          ],
+                        ),
+                        if (_transferSuccess != null) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            _transferSuccess!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                        if (_transferError != null) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            _transferError!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.error,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   _SectionCard(
                     title: 'Stok Tercihleri',
@@ -273,34 +409,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ],
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  if (_signOutError != null) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        _signOutError!,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colors.error,
+                  if (!isLocalMode) ...[
+                    const SizedBox(height: 16),
+                    if (_signOutError != null) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          _signOutError!,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.error,
+                          ),
                         ),
+                      ),
+                    ],
+                    OutlinedButton.icon(
+                      onPressed: _isSigningOut ? null : _signOut,
+                      icon: _isSigningOut
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.logout),
+                      label: const Text('Çıkış Yap'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: colors.error,
+                        side: BorderSide(color: colors.error),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
                     ),
                   ],
-                  OutlinedButton.icon(
-                    onPressed: _isSigningOut ? null : _signOut,
-                    icon: _isSigningOut
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.logout),
-                    label: const Text('Çıkış Yap'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: colors.error,
-                      side: BorderSide(color: colors.error),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
-                  ),
                 ],
               ),
             ),

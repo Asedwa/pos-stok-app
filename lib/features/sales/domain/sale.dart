@@ -44,6 +44,16 @@ class CartItem {
     };
   }
 
+  /// Deserializes a [CartItem] from a plain map.
+  factory CartItem.fromMap(Map<String, dynamic> map) {
+    return CartItem(
+      barcode: map['barcode'] as String,
+      name: map['name'] as String,
+      unitPrice: (map['unitPrice'] as num).toDouble(),
+      quantity: (map['quantity'] as num).toInt(),
+    );
+  }
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
@@ -89,6 +99,28 @@ class SaleRecord {
       'devicePlatform': devicePlatform,
       'createdAt': createdAt.toIso8601String(),
     };
+  }
+
+  /// Deserializes a [SaleRecord] from a plain map.
+  factory SaleRecord.fromMap(Map<String, dynamic> map) {
+    final rawItems = map['items'] as List<dynamic>;
+    final rawCreatedAt = map['createdAt'];
+    final createdAt = rawCreatedAt is DateTime
+        ? rawCreatedAt
+        : DateTime.parse(rawCreatedAt as String);
+    return SaleRecord(
+      id: map['id'] as String,
+      items: List.unmodifiable(
+        rawItems
+            .map((e) => CartItem.fromMap(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+      ),
+      totalAmount: (map['totalAmount'] as num).toDouble(),
+      paidAmount: (map['paidAmount'] as num?)?.toDouble(),
+      changeAmount: (map['changeAmount'] as num?)?.toDouble(),
+      devicePlatform: (map['devicePlatform'] as String?) ?? 'other',
+      createdAt: createdAt,
+    );
   }
 }
 

@@ -1,11 +1,24 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
+import 'package:pos_stok_app/core/sync/sync_file_io.dart';
 import 'package:pos_stok_app/features/auth/data/firebase_auth_repository.dart';
 import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
 import 'package:pos_stok_app/features/sales/data/firestore_sale_repository.dart';
 import 'package:pos_stok_app/features/sales/domain/sale_repository.dart';
 import 'package:pos_stok_app/features/stock/data/firestore_product_repository.dart';
 import 'package:pos_stok_app/features/stock/domain/product_repository.dart';
+
+/// Indicates whether the app is running in local-only storage mode (no Firebase required).
+final isLocalModeProvider = Provider<bool>((ref) => false);
+
+/// Provides the initialized [LocalStorageEngine] when local storage is active.
+final localStorageEngineProvider = Provider<LocalStorageEngine?>((ref) => null);
+
+/// Provides the platform file export/import transfer service.
+final syncFileTransferServiceProvider = Provider<SyncFileTransferService>(
+  (ref) => const SyncFileTransferService(),
+);
 
 /// Provides the active [ProductRepository] implementation.
 final productRepositoryProvider = Provider<ProductRepository>((ref) {
