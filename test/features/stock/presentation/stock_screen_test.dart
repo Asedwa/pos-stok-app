@@ -328,5 +328,30 @@ void main() {
       );
       expect(thresholdField.controller?.text, '8');
     });
+
+    testWidgets('re-enables HardwareBarcodeListener after quick restock and İptal so subsequent scans still work', (tester) async {
+      await tester.pumpWidget(buildTestApp());
+      await tester.pumpAndSettle();
+
+      // Open existing product, trigger stream emission via quick restock (+5), then cancel.
+      await tester.tap(find.text('Süt 1L'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(OutlinedButton, '+5'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(TextButton, 'İptal'));
+      await tester.pumpAndSettle();
+
+      // Subsequent hardware barcode scan must still open the form.
+      await simulateHardwareScan(tester, '8690001');
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ProductFormSheet), findsOneWidget);
+      final nameField = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, 'Ürün Adı'),
+      );
+      expect(nameField.controller?.text, 'Filtre Kahve');
+    });
   });
 }

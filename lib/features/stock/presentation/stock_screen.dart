@@ -30,6 +30,7 @@ class _StockScreenState extends ConsumerState<StockScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   bool _isFormOpen = false;
+  bool _isLookingUpBarcode = false;
   String? _lastScheduledInitialBarcode;
 
   @override
@@ -73,22 +74,28 @@ class _StockScreenState extends ConsumerState<StockScreen> {
 
   Future<void> _openFormForBarcode(String rawBarcode) async {
     final code = rawBarcode.trim();
-    if (code.isEmpty || _isFormOpen) {
+    if (code.isEmpty || _isFormOpen || _isLookingUpBarcode) {
       return;
     }
 
-    final repo = ref.read(productRepositoryProvider);
-    final businessId = ref.read(activeBusinessIdProvider);
-    final existing = businessId.isEmpty
-        ? null
-        : await repo.getByBarcode(businessId, code);
-    if (!mounted) {
-      return;
-    }
-    if (existing != null) {
-      await _openForm(initialProduct: existing);
-    } else {
-      await _openForm(initialBarcode: code);
+    _isLookingUpBarcode = true;
+    try {
+      final repo = ref.read(productRepositoryProvider);
+      final businessId = ref.read(activeBusinessIdProvider);
+      final existing = businessId.isEmpty
+          ? null
+          : await repo.getByBarcode(businessId, code);
+      if (!mounted) {
+        return;
+      }
+      _isLookingUpBarcode = false;
+      if (existing != null) {
+        await _openForm(initialProduct: existing);
+      } else {
+        await _openForm(initialBarcode: code);
+      }
+    } finally {
+      _isLookingUpBarcode = false;
     }
   }
 
@@ -99,7 +106,9 @@ class _StockScreenState extends ConsumerState<StockScreen> {
     if (_isFormOpen || !mounted) {
       return;
     }
-    _isFormOpen = true;
+    setState(() {
+      _isFormOpen = true;
+    });
     try {
       await ProductFormSheet.show(
         context,
@@ -107,7 +116,13 @@ class _StockScreenState extends ConsumerState<StockScreen> {
         initialBarcode: initialBarcode,
       );
     } finally {
-      _isFormOpen = false;
+      if (mounted) {
+        setState(() {
+          _isFormOpen = false;
+        });
+      } else {
+        _isFormOpen = false;
+      }
     }
   }
 
