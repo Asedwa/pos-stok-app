@@ -1,5 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pos_stok_app/core/providers/app_providers.dart';
+import 'package:pos_stok_app/core/update/app_update_service.dart';
+import 'package:pos_stok_app/core/update/update_dialog.dart';
 import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
 import 'package:pos_stok_app/features/sales/presentation/sales_screen.dart';
 import 'package:pos_stok_app/features/settings/presentation/settings_screen.dart';
@@ -29,6 +34,42 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   int _selectedIndex = 0;
   String? _pendingBarcodeToCreate;
+  bool _hasCheckedStartupUpdate = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_checkStartupUpdateSilently());
+    });
+  }
+
+  Future<void> _checkStartupUpdateSilently() async {
+    if (_hasCheckedStartupUpdate || !mounted) return;
+    _hasCheckedStartupUpdate = true;
+    final repoSlug = ref.read(githubUpdateRepoProvider).trim();
+    if (repoSlug.isEmpty) return;
+
+    final updateService = ref.read(appUpdateServiceProvider);
+    final platform = ref.read(devicePlatformProvider);
+    final result = await updateService.checkForUpdate(
+      repoSlug: repoSlug,
+      devicePlatform: platform,
+    );
+    if (!mounted) return;
+    if (result.status == UpdateStatus.updateAvailable &&
+        result.release != null) {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => UpdateDialog(
+          currentVersion: result.currentVersion,
+          release: result.release!,
+          devicePlatform: platform,
+          updateService: updateService,
+        ),
+      );
+    }
+  }
 
   void _handleAddUnknownBarcode(String barcode) {
     setState(() {

@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pos_stok_app/app/app_shell.dart';
 import 'package:pos_stok_app/core/providers/app_providers.dart';
 import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
+import 'package:pos_stok_app/core/update/app_update_service.dart';
 import 'package:pos_stok_app/features/auth/presentation/login_screen.dart';
 
 Future<void> main() async {
@@ -18,6 +19,11 @@ Future<void> main() async {
     storageFile: File('${docsDir.path}/pos_stok_local_data.json'),
   );
   await localEngine.load();
+
+  final updateRepoStore = UpdateRepoConfigStore(
+    File('${docsDir.path}/update_repo.txt'),
+  );
+  final savedRepoSlug = await updateRepoStore.load();
 
   var firebaseReady = false;
   try {
@@ -34,6 +40,8 @@ Future<void> main() async {
       ProviderScope(
         overrides: [
           localStorageEngineProvider.overrideWithValue(localEngine),
+          updateRepoConfigStoreProvider.overrideWithValue(updateRepoStore),
+          githubUpdateRepoProvider.overrideWith((ref) => savedRepoSlug),
         ],
         child: const PosStokApp(),
       ),
@@ -44,6 +52,8 @@ Future<void> main() async {
         overrides: [
           isLocalModeProvider.overrideWithValue(true),
           localStorageEngineProvider.overrideWithValue(localEngine),
+          updateRepoConfigStoreProvider.overrideWithValue(updateRepoStore),
+          githubUpdateRepoProvider.overrideWith((ref) => savedRepoSlug),
           productRepositoryProvider.overrideWithValue(
             LocalProductRepository(localEngine),
           ),

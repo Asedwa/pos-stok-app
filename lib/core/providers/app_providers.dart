@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
 import 'package:pos_stok_app/core/sync/sync_file_io.dart';
+import 'package:pos_stok_app/core/update/app_update_service.dart';
 import 'package:pos_stok_app/features/auth/data/firebase_auth_repository.dart';
 import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
 import 'package:pos_stok_app/features/sales/data/firestore_sale_repository.dart';
@@ -19,6 +21,25 @@ final localStorageEngineProvider = Provider<LocalStorageEngine?>((ref) => null);
 final syncFileTransferServiceProvider = Provider<SyncFileTransferService>(
   (ref) => const SyncFileTransferService(),
 );
+
+/// Provides the GitHub Releases auto-update service.
+final appUpdateServiceProvider = Provider<AppUpdateService>(
+  (ref) => AppUpdateService(),
+);
+
+/// Provides the local persistence store for the GitHub `owner/repo` slug.
+final updateRepoConfigStoreProvider =
+    Provider<UpdateRepoConfigStore?>((ref) => null);
+
+/// Currently configured GitHub `owner/repo` slug for auto-updates.
+final githubUpdateRepoProvider = StateProvider<String>(
+  (ref) => kDefaultGitHubRepo,
+);
+
+/// Current running application version string (e.g. `1.0.0`).
+final appVersionProvider = FutureProvider<String>((ref) {
+  return ref.watch(appUpdateServiceProvider).getCurrentVersion();
+});
 
 /// Provides the active [ProductRepository] implementation.
 final productRepositoryProvider = Provider<ProductRepository>((ref) {

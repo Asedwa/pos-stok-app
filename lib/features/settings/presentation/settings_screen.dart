@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pos_stok_app/core/providers/app_providers.dart';
+import 'package:pos_stok_app/core/update/app_update_service.dart';
+import 'package:pos_stok_app/core/update/update_dialog.dart';
 import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
 import 'package:pos_stok_app/features/stock/presentation/stock_providers.dart';
 
@@ -22,6 +24,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _thresholdController = TextEditingController();
+  final _repoController = TextEditingController();
   String? _thresholdError;
   String? _thresholdSuccess;
   String? _signOutError;
@@ -29,6 +32,91 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _isTransferring = false;
   String? _transferSuccess;
   String? _transferError;
+  bool _isCheckingUpdate = false;
+  String? _updateMessage;
+  String? _updateError;
+
+  Future<void> _saveGitHubRepo() async {
+    final slug = _repoController.text.trim();
+    if (slug.isNotEmpty && !isValidGitHubRepoSlug(slug)) {
+      setState(() {
+        _updateMessage = null;
+        _updateError =
+            'Geçersiz format. Örnek: kullanici-adi/pos-stok-app';
+      });
+      return;
+    }
+    ref.read(githubUpdateRepoProvider.notifier).state = slug;
+    final store = ref.read(updateRepoConfigStoreProvider);
+    if (store != null) {
+      await store.save(slug);
+    }
+    if (!mounted) return;
+    setState(() {
+      _updateError = null;
+      _updateMessage = slug.isEmpty
+          ? 'GitHub deposu temizlendi.'
+          : 'GitHub deposu kaydedildi: $slug';
+    });
+  }
+
+  Future<void> _checkForUpdatesManually() async {
+    if (_isCheckingUpdate) return;
+    final slug = _repoController.text.trim();
+    if (slug != ref.read(githubUpdateRepoProvider)) {
+      await _saveGitHubRepo();
+      if (_updateError != null) return;
+    }
+    setState(() {
+      _isCheckingUpdate = true;
+      _updateMessage = null;
+      _updateError = null;
+    });
+    try {
+      final updateService = ref.read(appUpdateServiceProvider);
+      final platform = ref.read(devicePlatformProvider);
+      final result = await updateService.checkForUpdate(
+        repoSlug: slug,
+        devicePlatform: platform,
+      );
+      if (!mounted) return;
+      switch (result.status) {
+        case UpdateStatus.upToDate:
+          setState(() {
+            _updateMessage =
+                'Uygulamanız güncel (v${result.currentVersion}).';
+          });
+        case UpdateStatus.updateAvailable:
+          if (result.release != null) {
+            setState(() {
+              _updateMessage =
+                  'Yeni sürüm bulundu: v${result.release!.version}';
+            });
+            await showDialog<void>(
+              context: context,
+              builder: (context) => UpdateDialog(
+                currentVersion: result.currentVersion,
+                release: result.release!,
+                devicePlatform: platform,
+                updateService: updateService,
+              ),
+            );
+          }
+        case UpdateStatus.notConfigured:
+        case UpdateStatus.error:
+          setState(() {
+            _updateError =
+                result.errorMessage ?? 'Güncelleme kontrol edilemedi.';
+          });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isCheckingUpdate = false;
+        });
+      }
+    }
+  }
 
   Future<void> _exportSyncFile() async {
     final engine = ref.read(localStorageEngineProvider);
@@ -106,11 +194,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     super.initState();
     _thresholdController.text =
         ref.read(defaultLowStockThresholdProvider).toString();
+    _repoController.text = ref.read(githubUpdateRepoProvider);
   }
 
   @override
   void dispose() {
     _thresholdController.dispose();
+    _repoController.dispose();
     super.dispose();
   }
 
@@ -404,6 +494,77 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: colors.primary,
                             fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _SectionCard(
+                    title: 'Uygulama Güncellemesi (GitHub Releases)',
+                    icon: Icons.system_update_outlined,
+                    children: [
+                      _InfoRow(
+                        label: 'Mevcut Sürüm',
+                        value:
+                            'v${ref.watch(appVersionProvider).asData?.value ?? '1.0.0'}',
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _repoController,
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (_) => _saveGitHubRepo(),
+                        decoration: const InputDecoration(
+                          labelText: 'GitHub Deposu (kullanici/repo)',
+                          hintText: 'ornek: kullanici-adi/pos-stok-app',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton(
+                            onPressed:
+                                _isCheckingUpdate ? null : _saveGitHubRepo,
+                            child: const Text('Depoyu Kaydet'),
+                          ),
+                          FilledButton.icon(
+                            onPressed: _isCheckingUpdate
+                                ? null
+                                : _checkForUpdatesManually,
+                            icon: _isCheckingUpdate
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.refresh),
+                            label: const Text('Güncellemeleri Kontrol Et'),
+                          ),
+                        ],
+                      ),
+                      if (_updateMessage != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          _updateMessage!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      if (_updateError != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          _updateError!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.error,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
