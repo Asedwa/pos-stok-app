@@ -140,7 +140,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _saveGitHubRepo() async {
-    final slug = _repoController.text.trim();
+    final slug = normalizeGitHubRepoSlug(_repoController.text);
     if (slug.isNotEmpty && !isValidGitHubRepoSlug(slug)) {
       setState(() {
         _updateMessage = null;
@@ -149,6 +149,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       });
       return;
     }
+    _repoController.text = slug;
     ref.read(githubUpdateRepoProvider.notifier).state = slug;
     final store = ref.read(updateRepoConfigStoreProvider);
     if (store != null) {

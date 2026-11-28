@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:pos_stok_app/core/barcode/hardware_barcode_buffer.dart';
+import 'package:pos_stok_app/core/sound/barcode_beep_service.dart';
 
 /// Enforces a minimum cooldown per barcode so holding a barcode in front of a
 /// camera does not trigger duplicate scans every frame.
@@ -185,6 +186,7 @@ class _HardwareBarcodeListenerState extends State<HardwareBarcodeListener> {
         _consumedEnterDownEvent = event;
         _consumedEnterKey = event.logicalKey;
       }
+      unawaited(BarcodeBeepService.instance.playBeep());
       widget.onBarcodeScanned(scanned);
       return true;
     }
@@ -251,8 +253,7 @@ class _CollapsibleCameraScannerState extends State<CollapsibleCameraScanner> {
       return;
     }
     if (_cooldown.shouldEmit(trimmed)) {
-      unawaited(HapticFeedback.mediumImpact().catchError((_) {}));
-      unawaited(SystemSound.play(SystemSoundType.click).catchError((_) {}));
+      unawaited(BarcodeBeepService.instance.playBeep());
       widget.onBarcodeScanned(trimmed);
     }
   }
@@ -326,6 +327,127 @@ class _CollapsibleCameraScannerState extends State<CollapsibleCameraScanner> {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// Modal camera barcode scanner dialog that captures a single barcode,
+/// plays the POS beep sound, and pops with the scanned barcode string.
+class CameraBarcodeScanDialog extends StatefulWidget {
+  const CameraBarcodeScanDialog({
+    super.key,
+    this.scannerBuilder,
+  });
+
+  /// Optional test seam to substitute the live [MobileScanner].
+  final Widget Function(BuildContext context, ValueChanged<String> onRawValue)?
+      scannerBuilder;
+
+  @override
+  State<CameraBarcodeScanDialog> createState() =>
+      _CameraBarcodeScanDialogState();
+}
+
+class _CameraBarcodeScanDialogState extends State<CameraBarcodeScanDialog> {
+  bool _hasCaptured = false;
+
+  void _handleRawValue(String? rawValue) {
+    if (_hasCaptured || !mounted) return;
+    final trimmed = rawValue?.trim() ?? '';
+    if (trimmed.isEmpty) return;
+    _hasCaptured = true;
+    unawaited(BarcodeBeepService.instance.playBeep());
+    Navigator.of(context).pop(trimmed);
+  }
+
+  void _handleCapture(BarcodeCapture capture) {
+    for (final barcode in capture.barcodes) {
+      _handleRawValue(barcode.rawValue);
+      if (_hasCaptured) return;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.qr_code_scanner),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Barkod Okut',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Kapat',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                height: 260,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black,
+                      border: Border.all(
+                        color: theme.colorScheme.outlineVariant,
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: widget.scannerBuilder != null
+                        ? widget.scannerBuilder!(
+                            context,
+                            (raw) => _handleRawValue(raw),
+                          )
+                        : MobileScanner(
+                            onDetect: _handleCapture,
+                            errorBuilder: (context, error) {
+                              return Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Text(
+                                    'Kamera açılamadı (${error.errorCode.name}). '
+                                    'Lütfen kamera iznini kontrol edin.',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: Colors.white),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('İptal'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

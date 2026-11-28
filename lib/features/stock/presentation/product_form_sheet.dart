@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pos_stok_app/core/barcode/barcode_scanner_service.dart';
 import 'package:pos_stok_app/core/formatting/currency_formatter.dart';
 import 'package:pos_stok_app/core/providers/app_providers.dart';
 import 'package:pos_stok_app/features/stock/domain/product.dart';
@@ -236,6 +237,20 @@ class _ProductFormSheetState extends ConsumerState<ProductFormSheet> {
     }
   }
 
+  Future<void> _scanBarcodeWithCamera() async {
+    final scanned = await showDialog<String>(
+      context: context,
+      builder: (context) => const CameraBarcodeScanDialog(),
+    );
+    if (!mounted || scanned == null || scanned.trim().isEmpty) {
+      return;
+    }
+    setState(() {
+      _barcodeController.text = scanned.trim();
+      _submitError = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -271,10 +286,18 @@ class _ProductFormSheetState extends ConsumerState<ProductFormSheet> {
                           readOnly: _isEditing,
                           enabled: !_isEditing && !busy,
                           textInputAction: TextInputAction.next,
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             labelText: 'Barkod',
-                            border: OutlineInputBorder(),
+                            border: const OutlineInputBorder(),
                             isDense: true,
+                            suffixIcon: !_isEditing
+                                ? IconButton(
+                                    tooltip: 'Kamera ile Barkod Okut',
+                                    onPressed:
+                                        busy ? null : _scanBarcodeWithCamera,
+                                    icon: const Icon(Icons.camera_alt_outlined),
+                                  )
+                                : null,
                           ),
                           validator: (value) {
                             if (value == null || value.trim().isEmpty) {

@@ -173,9 +173,28 @@ Map<String, dynamic>? _pickFirstMatching(
   return null;
 }
 
+/// Normalizes a GitHub repository input so full URLs like
+/// `https://github.com/owner/repo` or `github.com/owner/repo.git` become `owner/repo`.
+String normalizeGitHubRepoSlug(String raw) {
+  var value = raw.trim();
+  if (value.isEmpty) return '';
+  value = value.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+  value = value.replaceFirst(RegExp(r'^www\.', caseSensitive: false), '');
+  value = value.replaceFirst(RegExp(r'^github\.com/', caseSensitive: false), '');
+  while (value.endsWith('/')) {
+    value = value.substring(0, value.length - 1);
+  }
+  value = value.replaceFirst(RegExp(r'\.git$', caseSensitive: false), '');
+  final parts = value.split('/');
+  if (parts.length >= 2) {
+    return '${parts[0]}/${parts[1]}';
+  }
+  return value;
+}
+
 /// Validates a GitHub `owner/repo` slug.
 bool isValidGitHubRepoSlug(String raw) {
-  final trimmed = raw.trim();
+  final trimmed = normalizeGitHubRepoSlug(raw);
   final parts = trimmed.split('/');
   if (parts.length != 2) return false;
   final segmentPattern = RegExp(r'^[A-Za-z0-9_.-]+$');
@@ -245,7 +264,7 @@ class AppUpdateService {
     required String devicePlatform,
   }) async {
     final currentVersionStr = await getCurrentVersion();
-    final trimmedSlug = repoSlug.trim();
+    final trimmedSlug = normalizeGitHubRepoSlug(repoSlug);
     if (trimmedSlug.isEmpty) {
       return UpdateCheckResult(
         status: UpdateStatus.notConfigured,
