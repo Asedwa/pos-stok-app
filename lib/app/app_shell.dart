@@ -41,7 +41,24 @@ class _AppShellState extends ConsumerState<AppShell> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_checkStartupUpdateSilently());
+      unawaited(_syncGoogleDriveOnStartupSilently());
     });
+  }
+
+  Future<void> _syncGoogleDriveOnStartupSilently() async {
+    final engine = ref.read(localStorageEngineProvider);
+    if (engine == null || !mounted) return;
+    try {
+      final authService = ref.read(googleDriveAuthServiceProvider);
+      final session = await authService.restoreSession();
+      if (session == null || !mounted) return;
+      await ref.read(googleDriveSyncServiceProvider).syncNow(
+            engine: engine,
+            devicePlatform: ref.read(devicePlatformProvider),
+          );
+    } on Object {
+      // Offline or unconfigured Drive sync must never disrupt startup.
+    }
   }
 
   Future<void> _checkStartupUpdateSilently() async {

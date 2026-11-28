@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pos_stok_app/core/providers/app_providers.dart';
+import 'package:pos_stok_app/core/sync/google_drive_auth.dart';
 import 'package:pos_stok_app/core/update/app_update_service.dart';
 import 'package:pos_stok_app/core/update/update_dialog.dart';
 import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
@@ -25,6 +26,8 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _thresholdController = TextEditingController();
   final _repoController = TextEditingController();
+  final _driveClientIdController = TextEditingController();
+  final _driveClientSecretController = TextEditingController();
   String? _thresholdError;
   String? _thresholdSuccess;
   String? _signOutError;
@@ -32,9 +35,109 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _isTransferring = false;
   String? _transferSuccess;
   String? _transferError;
+  bool _isDriveBusy = false;
+  String? _driveEmail;
+  String? _driveSuccess;
+  String? _driveError;
   bool _isCheckingUpdate = false;
   String? _updateMessage;
   String? _updateError;
+
+  Future<void> _connectGoogleDrive() async {
+    if (_isDriveBusy) return;
+    setState(() {
+      _isDriveBusy = true;
+      _driveSuccess = null;
+      _driveError = null;
+    });
+    try {
+      final authService = ref.read(googleDriveAuthServiceProvider);
+      if (ref.read(devicePlatformProvider) != 'android' &&
+          _driveClientIdController.text.trim().isNotEmpty) {
+        await authService.saveDesktopConfig(
+          GoogleDriveDesktopConfig(
+            clientId: _driveClientIdController.text.trim(),
+            clientSecret: _driveClientSecretController.text.trim(),
+          ),
+        );
+      }
+      final session = await authService.signIn();
+      if (!mounted) return;
+      setState(() {
+        _driveEmail = session.email;
+        _driveSuccess = 'Google Drive bağlandı (${session.email}).';
+      });
+      // Immediately run an initial sync after connecting.
+      await _syncGoogleDriveNow();
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _driveError = 'Google Drive bağlantısı başarısız: $error';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDriveBusy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _syncGoogleDriveNow() async {
+    final engine = ref.read(localStorageEngineProvider);
+    if (engine == null) return;
+    setState(() {
+      _isDriveBusy = true;
+      _driveError = null;
+    });
+    try {
+      final result = await ref.read(googleDriveSyncServiceProvider).syncNow(
+            engine: engine,
+            devicePlatform: ref.read(devicePlatformProvider),
+          );
+      if (!mounted) return;
+      setState(() {
+        _driveEmail =
+            ref.read(googleDriveAuthServiceProvider).currentSession?.email ??
+                _driveEmail;
+        _driveSuccess = result.summaryMessage;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _driveError = 'Google Drive eşitleme hatası: $error';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDriveBusy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _disconnectGoogleDrive() async {
+    if (_isDriveBusy) return;
+    setState(() {
+      _isDriveBusy = true;
+      _driveSuccess = null;
+      _driveError = null;
+    });
+    try {
+      await ref.read(googleDriveAuthServiceProvider).signOut();
+      if (!mounted) return;
+      setState(() {
+        _driveEmail = null;
+        _driveSuccess = 'Google Drive bağlantısı kesildi.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDriveBusy = false;
+        });
+      }
+    }
+  }
 
   Future<void> _saveGitHubRepo() async {
     final slug = _repoController.text.trim();
@@ -195,12 +298,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _thresholdController.text =
         ref.read(defaultLowStockThresholdProvider).toString();
     _repoController.text = ref.read(githubUpdateRepoProvider);
+    final driveAuth = ref.read(googleDriveAuthServiceProvider);
+    _driveEmail = driveAuth.currentSession?.email;
+    _driveClientIdController.text = driveAuth.desktopConfig.clientId;
+    _driveClientSecretController.text = driveAuth.desktopConfig.clientSecret;
   }
 
   @override
   void dispose() {
     _thresholdController.dispose();
     _repoController.dispose();
+    _driveClientIdController.dispose();
+    _driveClientSecretController.dispose();
     super.dispose();
   }
 
@@ -427,6 +536,111 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           const SizedBox(height: 10),
                           Text(
                             _transferError!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.error,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _SectionCard(
+                      title: 'Google Drive Otomatik Eşitleme',
+                      icon: Icons.add_to_drive_outlined,
+                      children: [
+                        Text(
+                          'Kendi Google Drive hesabınızla bağlanarak ürün ve satışlarınızı telefon ve PC arasında otomatik olarak yedekleyip eşitleyebilirsiniz.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        if (_driveEmail != null) ...[
+                          _InfoRow(
+                            label: 'Bağlı Google Hesabı',
+                            value: _driveEmail!,
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              FilledButton.icon(
+                                onPressed:
+                                    _isDriveBusy ? null : _syncGoogleDriveNow,
+                                icon: _isDriveBusy
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.sync),
+                                label: const Text('Şimdi Eşitle'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: _isDriveBusy
+                                    ? null
+                                    : _disconnectGoogleDrive,
+                                icon: const Icon(Icons.link_off),
+                                label: const Text('Bağlantıyı Kes'),
+                              ),
+                            ],
+                          ),
+                        ] else ...[
+                          if (platform != 'android') ...[
+                            TextField(
+                              controller: _driveClientIdController,
+                              decoration: const InputDecoration(
+                                labelText: 'Google Desktop OAuth Client ID',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            TextField(
+                              controller: _driveClientSecretController,
+                              obscureText: true,
+                              decoration: const InputDecoration(
+                                labelText:
+                                    'Google Desktop Client Secret (Opsiyonel)',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                          ],
+                          FilledButton.icon(
+                            onPressed:
+                                _isDriveBusy ? null : _connectGoogleDrive,
+                            icon: _isDriveBusy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.login),
+                            label: const Text('Google Hesabı ile Bağlan'),
+                          ),
+                        ],
+                        if (_driveSuccess != null) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            _driveSuccess!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                        if (_driveError != null) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            _driveError!,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: colors.error,
                               fontWeight: FontWeight.w600,

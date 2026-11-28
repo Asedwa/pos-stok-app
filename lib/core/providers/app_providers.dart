@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
+import 'package:pos_stok_app/core/sync/google_drive_auth.dart';
+import 'package:pos_stok_app/core/sync/google_drive_sync_service.dart';
 import 'package:pos_stok_app/core/sync/sync_file_io.dart';
 import 'package:pos_stok_app/core/update/app_update_service.dart';
 import 'package:pos_stok_app/features/auth/data/firebase_auth_repository.dart';
@@ -20,6 +22,18 @@ final localStorageEngineProvider = Provider<LocalStorageEngine?>((ref) => null);
 /// Provides the platform file export/import transfer service.
 final syncFileTransferServiceProvider = Provider<SyncFileTransferService>(
   (ref) => const SyncFileTransferService(),
+);
+
+/// Provides the cross-platform Google Drive authentication service.
+final googleDriveAuthServiceProvider = Provider<GoogleDriveAuthService>(
+  (ref) => GoogleDriveAuthService(),
+);
+
+/// Provides the two-way Google Drive sync service.
+final googleDriveSyncServiceProvider = Provider<GoogleDriveSyncService>(
+  (ref) => GoogleDriveSyncService(
+    authService: ref.watch(googleDriveAuthServiceProvider),
+  ),
 );
 
 /// Provides the GitHub Releases auto-update service.
