@@ -69,13 +69,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
         run: |
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+          if gh release view "$TAG_NAME" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" \
+              --repo "${{ github.repository }}" \
               "artifacts/pos-stok-android-apk/app-release.apk#pos-stok-android.apk" \
               "artifacts/pos-stok-windows-exe/pos-stok-windows-setup.exe#pos-stok-windows-setup.exe" \
               --clobber
           else
             gh release create "$TAG_NAME" \
+              --repo "${{ github.repository }}" \
               "artifacts/pos-stok-android-apk/app-release.apk#pos-stok-android.apk" \
               "artifacts/pos-stok-windows-exe/pos-stok-windows-setup.exe#pos-stok-windows-setup.exe" \
               --title "POS & Stok ${TAG_NAME}" \
