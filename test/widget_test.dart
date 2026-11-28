@@ -1,30 +1,42 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
-
+import 'package:pos_stok_app/app/app_shell.dart';
+import 'package:pos_stok_app/core/providers/app_providers.dart';
+import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
+import 'package:pos_stok_app/features/auth/presentation/login_screen.dart';
 import 'package:pos_stok_app/main.dart';
 
+import 'fakes/fake_repositories.dart';
+
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('PosStokApp renders LoginScreen when signed out and AppShell when signed in', (tester) async {
+    final authRepo = FakeAuthRepository(initialUser: null);
+    final productRepo = FakeProductRepository();
+    final saleRepo = FakeSaleRepository(productRepo);
+    addTearDown(() {
+      authRepo.dispose();
+      productRepo.dispose();
+    });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(authRepo),
+          productRepositoryProvider.overrideWithValue(productRepo),
+          saleRepositoryProvider.overrideWithValue(saleRepo),
+          devicePlatformProvider.overrideWithValue('windows'),
+        ],
+        child: const PosStokApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    expect(find.byType(LoginScreen), findsOneWidget);
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    await authRepo.signIn('isletme@ornek.com', 'sifre123');
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AppShell), findsOneWidget);
+    expect(authRepo.currentUser, const AuthUser(uid: 'fake-uid-1', email: 'isletme@ornek.com'));
   });
 }

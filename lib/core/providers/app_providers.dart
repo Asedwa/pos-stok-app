@@ -22,8 +22,15 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
   return FirebaseAuthRepository();
 });
 
-/// Provides the signed-in business ID (defaults to empty until overridden on login).
-final activeBusinessIdProvider = Provider<String>((ref) => '');
+/// Live stream of the authenticated business user from [authRepositoryProvider].
+final authStateProvider = StreamProvider<AuthUser?>((ref) {
+  return ref.watch(authRepositoryProvider).authStateChanges();
+});
+
+/// Provides the signed-in business ID derived from [authStateProvider] (empty when signed out).
+final activeBusinessIdProvider = Provider<String>((ref) {
+  return ref.watch(authStateProvider).asData?.value?.uid ?? '';
+});
 
 /// Provides the normalized device platform identifier (`'windows'`, `'android'`, or `'other'`).
 final devicePlatformProvider = Provider<String>((ref) {
