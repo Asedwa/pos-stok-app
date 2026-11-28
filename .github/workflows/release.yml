@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
 
 permissions:
   contents: write
@@ -40,16 +45,19 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release --dart-define=GITHUB_REPO=${{ github.repository }}
-      - name: Package Windows release zip
+      - name: Build Windows Setup EXE (Inno Setup)
         shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath pos-stok-windows.zip
+        run: |
+          $tag = "${{ inputs.tag != '' && inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          if (-not ($ver -match '^\d+\.\d+\.\d+')) { $ver = "1.0.0" }
+          iscc /DMyAppVersion="$ver" windows\installer.iss
       - uses: actions/upload-artifact@v4
         with:
-          name: pos-stok-windows-zip
-          path: pos-stok-windows.zip
+          name: pos-stok-windows-exe
+          path: windows/pos-stok-windows-setup.exe
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     steps:
@@ -59,9 +67,17 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            artifacts/pos-stok-android-apk/app-release.apk#pos-stok-android.apk \
-            artifacts/pos-stok-windows-zip/pos-stok-windows.zip#pos-stok-windows.zip \
-            --title "POS & Stok ${GITHUB_REF_NAME}" \
-            --generate-notes
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              "artifacts/pos-stok-android-apk/app-release.apk#pos-stok-android.apk" \
+              "artifacts/pos-stok-windows-exe/pos-stok-windows-setup.exe#pos-stok-windows-setup.exe" \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              "artifacts/pos-stok-android-apk/app-release.apk#pos-stok-android.apk" \
+              "artifacts/pos-stok-windows-exe/pos-stok-windows-setup.exe#pos-stok-windows-setup.exe" \
+              --title "POS & Stok ${TAG_NAME}" \
+              --generate-notes
+          fi
