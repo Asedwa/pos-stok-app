@@ -5,11 +5,26 @@ import 'package:pos_stok_app/features/sales/domain/sale_repository.dart';
 
 /// [SaleRepository] implementation persisting sales and stock decrements atomically via [WriteBatch].
 class FirestoreSaleRepository implements SaleRepository {
-  FirestoreSaleRepository({this._firestore});
+  FirestoreSaleRepository({
+    this._firestore,
+    this.offlineWriteTimeout = defaultOfflineWriteTimeout,
+  });
+
+  /// Maximum wait for server acknowledgment before treating a cached batch commit as queued offline.
+  static const Duration defaultOfflineWriteTimeout = Duration(seconds: 2);
 
   final FirebaseFirestore? _firestore;
+  final Duration offlineWriteTimeout;
 
   FirebaseFirestore get _db => _firestore ?? FirebaseFirestore.instance;
+
+  /// Waits up to [timeout] for a Firestore write so real online errors surface while offline writes do not block.
+  static Future<void> awaitOfflineWrite(
+    Future<void> writeFuture,
+    Duration timeout,
+  ) {
+    return writeFuture.timeout(timeout, onTimeout: () {});
+  }
 
   /// Aggregates sold quantities per distinct barcode so batch updates never collide on duplicate lines.
   static Map<String, int> aggregateQuantities(List<CartItem> items) {
@@ -66,6 +81,15 @@ class FirestoreSaleRepository implements SaleRepository {
     if (items.isEmpty) {
       throw ArgumentError.value(items, 'items', 'Sepet boş olamaz.');
     }
+    for (final item in items) {
+      if (item.quantity <= 0) {
+        throw ArgumentError.value(
+          item.quantity,
+          'items',
+          'Ürün adedi sıfır veya negatif olamaz (${item.barcode}).',
+        );
+      }
+    }
 
     final businessRef = _db.collection('businesses').doc(businessId);
     final saleRef = businessRef.collection('sales').doc();
@@ -93,7 +117,7 @@ class FirestoreSaleRepository implements SaleRepository {
       );
     }
 
-    await batch.commit();
+    await awaitOfflineWrite(batch.commit(), offlineWriteTimeout);
     return record;
   }
 }

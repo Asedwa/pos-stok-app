@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
@@ -61,6 +63,69 @@ void main() {
       expect(product.note, 'Kasa önü');
       expect(product.createdAt, createdAt);
       expect(product.updatedAt, fallbackNow);
+    });
+
+    test('tryFromFirestoreMap returns null for partial stock-only documents and maps complete docs', () {
+      final partialStockOnly = FirestoreProductRepository.tryFromFirestoreMap(
+        {
+          'barcode': '8690999',
+          'stockQuantity': -1,
+          'updatedAt': Timestamp.fromDate(DateTime(2026, 11, 28, 12, 0)),
+        },
+        fallbackBarcode: '8690999',
+      );
+      expect(partialStockOnly, isNull);
+
+      final missingPrices = FirestoreProductRepository.tryFromFirestoreMap(
+        {
+          'name': 'Eksik Ürün',
+          'stockQuantity': 5,
+        },
+        fallbackBarcode: '8690888',
+      );
+      expect(missingPrices, isNull);
+
+      final complete = FirestoreProductRepository.tryFromFirestoreMap(
+        {
+          'name': 'Tam Ürün',
+          'purchasePrice': 10,
+          'salePrice': 15,
+          'stockQuantity': 5,
+          'createdAt': Timestamp.fromDate(DateTime(2026, 11, 28, 12, 0)),
+          'updatedAt': null,
+        },
+        fallbackBarcode: '8690777',
+      );
+      expect(complete, isNotNull);
+      expect(complete!.barcode, '8690777');
+      expect(complete.name, 'Tam Ürün');
+    });
+
+    test('offlineWriteTimeout completes promptly on hanging write and propagates server errors', () async {
+      final productRepo = FirestoreProductRepository(
+        offlineWriteTimeout: const Duration(milliseconds: 20),
+      );
+      expect(
+        FirestoreProductRepository.defaultOfflineWriteTimeout,
+        const Duration(seconds: 2),
+      );
+
+      final neverCompletes = Completer<void>().future;
+      await expectLater(
+        FirestoreProductRepository.awaitOfflineWrite(
+          neverCompletes,
+          productRepo.offlineWriteTimeout,
+        ),
+        completes,
+      );
+
+      await expectLater(
+        FirestoreProductRepository.awaitOfflineWrite(
+          Future<void>.error(StateError('permission-denied')),
+          const Duration(seconds: 2),
+        ),
+        throwsStateError,
+      );
     });
 
     test('toFirestoreMap converts createdAt to Timestamp and sets updatedAt server timestamp', () {
@@ -188,6 +253,54 @@ void main() {
           devicePlatform: 'android',
         ),
         throwsArgumentError,
+      );
+    });
+
+    test('completeSale rejects items with non-positive quantity before touching Firestore', () async {
+      final repo = FirestoreSaleRepository();
+      for (final qty in [0, -2]) {
+        await expectLater(
+          repo.completeSale(
+            businessId: 'biz-1',
+            items: [
+              CartItem(
+                barcode: '869001',
+                name: 'Su',
+                unitPrice: 10.0,
+                quantity: qty,
+              ),
+            ],
+            paidAmount: 10,
+            devicePlatform: 'android',
+          ),
+          throwsArgumentError,
+        );
+      }
+    });
+
+    test('FirestoreSaleRepository offlineWriteTimeout completes promptly on hanging batch commit', () async {
+      final repo = FirestoreSaleRepository(
+        offlineWriteTimeout: const Duration(milliseconds: 20),
+      );
+      expect(
+        FirestoreSaleRepository.defaultOfflineWriteTimeout,
+        const Duration(seconds: 2),
+      );
+
+      await expectLater(
+        FirestoreSaleRepository.awaitOfflineWrite(
+          Completer<void>().future,
+          repo.offlineWriteTimeout,
+        ),
+        completes,
+      );
+
+      await expectLater(
+        FirestoreSaleRepository.awaitOfflineWrite(
+          Future<void>.error(StateError('aborted')),
+          const Duration(seconds: 2),
+        ),
+        throwsStateError,
       );
     });
   });
