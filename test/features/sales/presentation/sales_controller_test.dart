@@ -1,8 +1,11 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pos_stok_app/core/formatting/currency_formatter.dart';
 import 'package:pos_stok_app/features/sales/domain/sale.dart';
 import 'package:pos_stok_app/features/sales/domain/sale_repository.dart';
 import 'package:pos_stok_app/features/sales/presentation/sales_controller.dart';
+import 'package:pos_stok_app/features/sales/presentation/sales_screen.dart';
 import 'package:pos_stok_app/features/stock/domain/product.dart';
 
 import '../../../fakes/fake_repositories.dart';
@@ -186,6 +189,51 @@ void main() {
       expect(failingController.state.isSubmitting, isFalse);
       expect(failingController.state.cart.items, hasLength(1));
       expect(failingController.state.errorMessage, isNotNull);
+    });
+  });
+
+  group('SalesScreen narrow viewport', () {
+    testWidgets('renders without overflow on tight 360x480 viewport with scanned item and unknown banner', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 480));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            productRepositoryProvider.overrideWithValue(productRepo),
+            saleRepositoryProvider.overrideWithValue(saleRepo),
+            activeBusinessIdProvider.overrideWithValue('biz-1'),
+            devicePlatformProvider.overrideWithValue('android'),
+          ],
+          child: const MaterialApp(
+            home: SalesScreen(),
+          ),
+        ),
+      );
+
+      final barcodeInput =
+          find.widgetWithText(TextField, 'Barkod okutun veya yazın...');
+      await tester.enterText(barcodeInput, '8690001');
+      await tester.tap(find.widgetWithText(FilledButton, 'Ekle'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(barcodeInput, '8699999999999');
+      await tester.tap(find.widgetWithText(FilledButton, 'Ekle'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Türk Kahvesi'), findsWidgets);
+      expect(find.text('Barkod bulunamadı: 8699999999999'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.widgetWithText(FilledButton, 'Satışı Tamamla'),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.widgetWithText(FilledButton, 'Satışı Tamamla'), findsOneWidget);
     });
   });
 }

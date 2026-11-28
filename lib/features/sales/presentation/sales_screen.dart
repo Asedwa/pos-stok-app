@@ -126,14 +126,37 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
 
               return Padding(
                 padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    scannerAndBanners,
-                    const SizedBox(height: 8),
-                    Expanded(child: cartList),
-                    const SizedBox(height: 8),
-                    summaryPanel,
+                child: CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(child: scannerAndBanners),
+                    const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                    if (state.cart.items.isEmpty)
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 24),
+                          child: _EmptyCartState(),
+                        ),
+                      )
+                    else
+                      SliverList.separated(
+                        itemCount: state.cart.items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (context, index) {
+                          return _CartItemCard(
+                            item: state.cart.items[index],
+                            isSubmitting: state.isSubmitting,
+                            onUpdateQuantity: controller.updateQuantity,
+                          );
+                        },
+                      ),
+                    const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: summaryPanel,
+                      ),
+                    ),
                   ],
                 ),
               );
@@ -306,11 +329,19 @@ class _LastScannedProductBanner extends StatelessWidget {
                 ],
               ),
             ),
-            Text(
-              formatTry(product.salePrice),
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: theme.colorScheme.onPrimaryContainer,
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 140),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Text(
+                  formatTry(product.salePrice),
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: theme.colorScheme.onPrimaryContainer,
+                  ),
+                ),
               ),
             ),
           ],
@@ -353,11 +384,13 @@ class _UnknownBarcodeBanner extends StatelessWidget {
                   color: theme.colorScheme.onTertiaryContainer,
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  'Barkod bulunamadı: $barcode',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: theme.colorScheme.onTertiaryContainer,
+                Flexible(
+                  child: Text(
+                    'Barkod bulunamadı: $barcode',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: theme.colorScheme.onTertiaryContainer,
+                    ),
                   ),
                 ),
               ],
@@ -436,100 +469,139 @@ class _CartListSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     if (items.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.shopping_cart_outlined,
-              size: 48,
-              color: theme.colorScheme.outline,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Sepet boş. Barkod okutarak ürün ekleyin.',
-              style: theme.textTheme.bodyLarge?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      );
+      return const Center(child: _EmptyCartState());
     }
 
     return ListView.separated(
       itemCount: items.length,
       separatorBuilder: (_, _) => const SizedBox(height: 6),
       itemBuilder: (context, index) {
-        final item = items[index];
-        return Card(
-          margin: EdgeInsets.zero,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.name,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${formatTry(item.unitPrice)} × ${item.quantity}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Azalt',
-                  icon: const Icon(Icons.remove),
-                  onPressed: isSubmitting
-                      ? null
-                      : () => onUpdateQuantity(item.barcode, item.quantity - 1),
-                ),
-                Text(
-                  '${item.quantity}',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Artır',
-                  icon: const Icon(Icons.add),
-                  onPressed: isSubmitting
-                      ? null
-                      : () => onUpdateQuantity(item.barcode, item.quantity + 1),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  formatTry(item.lineTotal),
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Ürünü Sil',
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: isSubmitting
-                      ? null
-                      : () => onUpdateQuantity(item.barcode, 0),
-                ),
-              ],
-            ),
-          ),
+        return _CartItemCard(
+          item: items[index],
+          isSubmitting: isSubmitting,
+          onUpdateQuantity: onUpdateQuantity,
         );
       },
+    );
+  }
+}
+
+class _EmptyCartState extends StatelessWidget {
+  const _EmptyCartState();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.shopping_cart_outlined,
+          size: 48,
+          color: theme.colorScheme.outline,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Sepet boş. Barkod okutarak ürün ekleyin.',
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          textAlign: TextAlign.center,
+        ),
+      ],
+    );
+  }
+}
+
+class _CartItemCard extends StatelessWidget {
+  const _CartItemCard({
+    required this.item,
+    required this.isSubmitting,
+    required this.onUpdateQuantity,
+  });
+
+  final CartItem item;
+  final bool isSubmitting;
+  final void Function(String barcode, int qty) onUpdateQuantity;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.name,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${formatTry(item.unitPrice)} × ${item.quantity}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Azalt',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.remove, size: 20),
+              onPressed: isSubmitting
+                  ? null
+                  : () => onUpdateQuantity(item.barcode, item.quantity - 1),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(
+                '${item.quantity}',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Artır',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.add, size: 20),
+              onPressed: isSubmitting
+                  ? null
+                  : () => onUpdateQuantity(item.barcode, item.quantity + 1),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              formatTry(item.lineTotal),
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Ürünü Sil',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.delete_outline, size: 20),
+              onPressed:
+                  isSubmitting ? null : () => onUpdateQuantity(item.barcode, 0),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -566,15 +638,24 @@ class _CheckoutSummaryCard extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Toplam Tutar',
-                  style: theme.textTheme.titleMedium,
+                Expanded(
+                  child: Text(
+                    'Toplam Tutar',
+                    style: theme.textTheme.titleMedium,
+                  ),
                 ),
-                Text(
-                  formatTry(cart.totalAmount),
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.primary,
+                const SizedBox(width: 8),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      formatTry(cart.totalAmount),
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -598,17 +679,26 @@ class _CheckoutSummaryCard extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Para Üstü',
-                    style: theme.textTheme.titleSmall,
+                  Expanded(
+                    child: Text(
+                      'Para Üstü',
+                      style: theme.textTheme.titleSmall,
+                    ),
                   ),
-                  Text(
-                    formatTry(change),
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: hasShortage
-                          ? theme.colorScheme.error
-                          : theme.colorScheme.secondary,
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        formatTry(change),
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: hasShortage
+                              ? theme.colorScheme.error
+                              : theme.colorScheme.secondary,
+                        ),
+                      ),
                     ),
                   ),
                 ],
