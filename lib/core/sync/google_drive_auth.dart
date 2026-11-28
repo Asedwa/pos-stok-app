@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// Google Drive hidden app-data folder scope (least-privilege access).
@@ -85,10 +83,10 @@ class GoogleDriveDesktopConfig {
   }
 }
 
-/// Cross-platform Google Drive authentication service:
-/// - **Android:** Uses native `google_sign_in` (Google Play Services).
-/// - **Windows / Desktop:** Uses standard OAuth 2.0 loopback redirect (`127.0.0.1`)
-///   with persisted refresh token so the user signs in once.
+/// Cross-platform Google Drive authentication service for both **Android** and
+/// **Windows** using standard OAuth 2.0 loopback redirect (`127.0.0.1`) with
+/// persisted refresh token (one single Desktop OAuth Client ID works on both
+/// platforms without SHA-1 / release-keystore mismatches).
 class GoogleDriveAuthService {
   GoogleDriveAuthService({
     this.tokenFile,
@@ -98,48 +96,16 @@ class GoogleDriveAuthService {
   final File? tokenFile;
   final File? desktopConfigFile;
 
-  bool _androidInitialized = false;
-  GoogleSignInAccount? _androidAccount;
   GoogleDriveSession? _cachedSession;
   GoogleDriveDesktopConfig _desktopConfig = const GoogleDriveDesktopConfig();
 
   GoogleDriveSession? get currentSession => _cachedSession;
   GoogleDriveDesktopConfig get desktopConfig => _desktopConfig;
 
-  bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
-
-  Future<void> _ensureAndroidInit() async {
-    if (_androidInitialized) return;
-    await GoogleSignIn.instance.initialize();
-    _androidInitialized = true;
-  }
-
-  /// Loads saved desktop OAuth config (if any) and restores a prior session silently.
+  /// Loads saved OAuth config (if any) and restores a prior session silently.
   Future<GoogleDriveSession?> restoreSession() async {
     await loadDesktopConfig();
 
-    if (_isAndroid) {
-      try {
-        await _ensureAndroidInit();
-        final account =
-            await GoogleSignIn.instance.attemptLightweightAuthentication();
-        if (account == null) return null;
-        _androidAccount = account;
-        final auth = await account.authorizationClient.authorizationForScopes(
-          const [kGoogleDriveAppDataScope],
-        );
-        if (auth == null) return null;
-        _cachedSession = GoogleDriveSession(
-          email: account.email,
-          accessToken: auth.accessToken,
-        );
-        return _cachedSession;
-      } on Object {
-        return null;
-      }
-    }
-
-    // Desktop: restore token file and refresh if expired.
     final stored = await _readStoredToken();
     if (stored == null) return null;
     if (!stored.isExpired && stored.accessToken.isNotEmpty) {
@@ -186,30 +152,13 @@ class GoogleDriveAuthService {
     await file.writeAsString(jsonEncode(config.toMap()), flush: true);
   }
 
-  /// Interactive sign-in requesting `drive.appdata` permission.
+  /// Interactive sign-in requesting `drive.appdata` permission via system browser.
   Future<GoogleDriveSession> signIn() async {
-    if (_isAndroid) {
-      await _ensureAndroidInit();
-      final account = await GoogleSignIn.instance.authenticate(
-        scopeHint: const [kGoogleDriveAppDataScope],
-      );
-      _androidAccount = account;
-      final auth = await account.authorizationClient.authorizeScopes(
-        const [kGoogleDriveAppDataScope],
-      );
-      final session = GoogleDriveSession(
-        email: account.email,
-        accessToken: auth.accessToken,
-      );
-      _cachedSession = session;
-      return session;
-    }
-
-    // Windows / Desktop OAuth 2.0 loopback flow.
     await loadDesktopConfig();
     if (!_desktopConfig.isConfigured) {
       throw StateError(
-        'Windows için Google OAuth Client ID tanımlı değil. Ayarlar bölümünden Google Cloud Desktop Client ID bilgisini girin.',
+        'Google OAuth Client ID tanımlı değil. Google Cloud Console\'dan '
+        '"Desktop app" türünde bir OAuth Client ID oluşturup yukarıdaki kutuya girin.',
       );
     }
 
@@ -221,25 +170,6 @@ class GoogleDriveAuthService {
 
   /// Returns a fresh, valid access token or `null` if not signed in.
   Future<String?> getValidAccessToken() async {
-    if (_isAndroid) {
-      final account = _androidAccount;
-      if (account == null) {
-        final restored = await restoreSession();
-        return restored?.accessToken;
-      }
-      final auth = await account.authorizationClient.authorizationForScopes(
-            const [kGoogleDriveAppDataScope],
-          ) ??
-          await account.authorizationClient.authorizeScopes(
-            const [kGoogleDriveAppDataScope],
-          );
-      _cachedSession = GoogleDriveSession(
-        email: account.email,
-        accessToken: auth.accessToken,
-      );
-      return auth.accessToken;
-    }
-
     final current = _cachedSession ?? await restoreSession();
     if (current == null) return null;
     if (!current.isExpired && current.accessToken.isNotEmpty) {
@@ -258,15 +188,6 @@ class GoogleDriveAuthService {
 
   Future<void> signOut() async {
     _cachedSession = null;
-    _androidAccount = null;
-    if (_isAndroid) {
-      try {
-        await _ensureAndroidInit();
-        await GoogleSignIn.instance.signOut();
-      } on Object {
-        // Ignore sign-out errors if already signed out.
-      }
-    }
     final file = tokenFile;
     if (file != null && await file.exists()) {
       await file.delete();

@@ -52,8 +52,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     });
     try {
       final authService = ref.read(googleDriveAuthServiceProvider);
-      if (ref.read(devicePlatformProvider) != 'android' &&
-          _driveClientIdController.text.trim().isNotEmpty) {
+      if (_driveClientIdController.text.trim().isNotEmpty) {
         await authService.saveDesktopConfig(
           GoogleDriveDesktopConfig(
             clientId: _driveClientIdController.text.trim(),
@@ -591,28 +590,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ],
                           ),
                         ] else ...[
-                          if (platform != 'android') ...[
-                            TextField(
-                              controller: _driveClientIdController,
-                              decoration: const InputDecoration(
-                                labelText: 'Google Desktop OAuth Client ID',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
+                          TextField(
+                            controller: _driveClientIdController,
+                            decoration: const InputDecoration(
+                              labelText: 'Google OAuth Client ID (Desktop App)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
                             ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: _driveClientSecretController,
-                              obscureText: true,
-                              decoration: const InputDecoration(
-                                labelText:
-                                    'Google Desktop Client Secret (Opsiyonel)',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: _driveClientSecretController,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Google OAuth Client Secret',
+                              border: OutlineInputBorder(),
+                              isDense: true,
                             ),
-                            const SizedBox(height: 10),
-                          ],
+                          ),
+                          const SizedBox(height: 10),
                           FilledButton.icon(
                             onPressed:
                                 _isDriveBusy ? null : _connectGoogleDrive,
