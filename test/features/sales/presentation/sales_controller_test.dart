@@ -1,0 +1,191 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pos_stok_app/core/formatting/currency_formatter.dart';
+import 'package:pos_stok_app/features/sales/domain/sale.dart';
+import 'package:pos_stok_app/features/sales/domain/sale_repository.dart';
+import 'package:pos_stok_app/features/sales/presentation/sales_controller.dart';
+import 'package:pos_stok_app/features/stock/domain/product.dart';
+
+import '../../../fakes/fake_repositories.dart';
+
+class _FailingSaleRepository implements SaleRepository {
+  @override
+  Future<SaleRecord> completeSale({
+    required String businessId,
+    required List<CartItem> items,
+    double? paidAmount,
+    required String devicePlatform,
+  }) async {
+    throw StateError('Bağlantı hatası');
+  }
+}
+
+void main() {
+  Product makeProduct({
+    required String barcode,
+    required String name,
+    required double salePrice,
+    int stockQuantity = 10,
+  }) {
+    final now = DateTime(2026, 11, 28, 12, 0);
+    return Product(
+      barcode: barcode,
+      name: name,
+      purchasePrice: salePrice * 0.7,
+      salePrice: salePrice,
+      stockQuantity: stockQuantity,
+      createdAt: now,
+      updatedAt: now,
+    );
+  }
+
+  late FakeProductRepository productRepo;
+  late FakeSaleRepository saleRepo;
+  late SalesController controller;
+
+  setUp(() async {
+    productRepo = FakeProductRepository();
+    saleRepo = FakeSaleRepository(productRepo);
+
+    await productRepo.upsertProduct(
+      'biz-1',
+      makeProduct(
+        barcode: '8690001',
+        name: 'Türk Kahvesi',
+        salePrice: 45.50,
+        stockQuantity: 12,
+      ),
+    );
+    await productRepo.upsertProduct(
+      'biz-1',
+      makeProduct(
+        barcode: '8690002',
+        name: 'Maden Suyu',
+        salePrice: 12.25,
+        stockQuantity: 5,
+      ),
+    );
+
+    controller = SalesController(
+      productRepository: productRepo,
+      saleRepository: saleRepo,
+      businessId: 'biz-1',
+      devicePlatform: 'windows',
+    );
+  });
+
+  tearDown(() {
+    controller.dispose();
+    productRepo.dispose();
+  });
+
+  group('SalesController', () {
+    test('scanning a known barcode adds it to cart and sets lastScannedProduct', () async {
+      await controller.onBarcodeScanned('8690001');
+
+      expect(controller.state.cart.items, hasLength(1));
+      expect(controller.state.cart.items.single.barcode, '8690001');
+      expect(controller.state.cart.items.single.quantity, 1);
+      expect(controller.state.cart.totalAmount, 45.50);
+      expect(controller.state.lastScannedProduct, isNotNull);
+      expect(controller.state.lastScannedProduct!.name, 'Türk Kahvesi');
+      expect(controller.state.lastScannedProduct!.salePrice, 45.50);
+      expect(
+        formatTry(controller.state.lastScannedProduct!.salePrice),
+        '45,50 ₺',
+      );
+      expect(controller.state.unknownBarcode, isNull);
+    });
+
+    test('scanning same barcode twice increments quantity and recalculates total', () async {
+      await controller.onBarcodeScanned('8690001');
+      await controller.onBarcodeScanned('8690001');
+
+      expect(controller.state.cart.items, hasLength(1));
+      expect(controller.state.cart.items.single.quantity, 2);
+      expect(controller.state.cart.totalAmount, 91.00);
+    });
+
+    test('scanning an unknown barcode sets unknownBarcode without throwing or clearing cart', () async {
+      await controller.onBarcodeScanned('8690001');
+      await controller.onBarcodeScanned('9999999');
+
+      expect(controller.state.unknownBarcode, '9999999');
+      expect(controller.state.cart.items, hasLength(1));
+      expect(controller.state.cart.items.single.barcode, '8690001');
+      expect(controller.state.errorMessage, isNull);
+
+      controller.dismissUnknownBarcode();
+      expect(controller.state.unknownBarcode, isNull);
+    });
+
+    test('updateQuantity updates item quantity, removes at 0, and setPaidAmount computes change', () async {
+      await controller.onBarcodeScanned('8690001');
+      await controller.onBarcodeScanned('8690002');
+
+      controller.updateQuantity('8690002', 3);
+      expect(controller.state.cart.totalAmount, 82.25);
+
+      controller.setPaidAmount(100.0);
+      expect(controller.state.cart.changeAmount, 17.75);
+
+      controller.updateQuantity('8690002', 0);
+      expect(controller.state.cart.items, hasLength(1));
+      expect(controller.state.cart.totalAmount, 45.50);
+      expect(controller.state.cart.changeAmount, 54.50);
+    });
+
+    test('completeSale persists sale, decrements stock in FakeProductRepository, and clears cart', () async {
+      await controller.onBarcodeScanned('8690001');
+      await controller.onBarcodeScanned('8690001');
+      await controller.onBarcodeScanned('8690002');
+      controller.setPaidAmount(120.0);
+
+      final result = await controller.completeSale();
+
+      expect(result, isTrue);
+      expect(controller.state.isSubmitting, isFalse);
+      expect(controller.state.cart.items, isEmpty);
+      expect(controller.state.cart.paidAmount, isNull);
+      expect(controller.state.lastScannedProduct, isNull);
+      expect(controller.state.lastCompletedSale, isNotNull);
+      expect(controller.state.lastCompletedSale!.totalAmount, 103.25);
+      expect(controller.state.lastCompletedSale!.changeAmount, 16.75);
+
+      final sales = saleRepo.salesFor('biz-1');
+      expect(sales, hasLength(1));
+      expect(sales.single.devicePlatform, 'windows');
+      expect(sales.single.items, hasLength(2));
+
+      final coffee = await productRepo.getByBarcode('biz-1', '8690001');
+      final water = await productRepo.getByBarcode('biz-1', '8690002');
+      expect(coffee?.stockQuantity, 10);
+      expect(water?.stockQuantity, 4);
+    });
+
+    test('completeSale on empty cart returns false with error message', () async {
+      final result = await controller.completeSale();
+
+      expect(result, isFalse);
+      expect(controller.state.errorMessage, isNotNull);
+      expect(saleRepo.salesFor('biz-1'), isEmpty);
+    });
+
+    test('completeSale failure preserves cart and surfaces error message', () async {
+      final failingController = SalesController(
+        productRepository: productRepo,
+        saleRepository: _FailingSaleRepository(),
+        businessId: 'biz-1',
+        devicePlatform: 'android',
+      );
+      addTearDown(failingController.dispose);
+
+      await failingController.onBarcodeScanned('8690001');
+      final result = await failingController.completeSale();
+
+      expect(result, isFalse);
+      expect(failingController.state.isSubmitting, isFalse);
+      expect(failingController.state.cart.items, hasLength(1));
+      expect(failingController.state.errorMessage, isNotNull);
+    });
+  });
+}
