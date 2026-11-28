@@ -26,6 +26,23 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
   final TextEditingController _paidController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    final paidAmount = ref.read(salesControllerProvider).cart.paidAmount;
+    if (paidAmount != null) {
+      _paidController.text = _formatEditableAmount(paidAmount);
+    }
+  }
+
+  static String _formatEditableAmount(double amount) {
+    final rounded = roundMoney(amount);
+    if ((rounded - rounded.truncateToDouble()).abs() < 1e-9) {
+      return rounded.toInt().toString();
+    }
+    return rounded.toStringAsFixed(2).replaceAll('.', ',');
+  }
+
+  @override
   void dispose() {
     _barcodeController.dispose();
     _paidController.dispose();
@@ -55,9 +72,11 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
   Widget build(BuildContext context) {
     ref.listen<SalesUiState>(salesControllerProvider, (previous, next) {
       if (previous?.lastCompletedSale != next.lastCompletedSale &&
-          next.lastCompletedSale != null &&
-          _paidController.text.isNotEmpty) {
-        _paidController.clear();
+          next.lastCompletedSale != null) {
+        if (_paidController.text.isNotEmpty) {
+          _paidController.clear();
+        }
+        FocusManager.instance.primaryFocus?.unfocus();
       }
     });
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -72,6 +74,8 @@ class HardwareBarcodeListener extends StatefulWidget {
 
 class _HardwareBarcodeListenerState extends State<HardwareBarcodeListener> {
   late HardwareBarcodeBuffer _buffer;
+  KeyEvent? _consumedEnterDownEvent;
+  LogicalKeyboardKey? _consumedEnterKey;
 
   DateTime Function() get _now => widget.now ?? DateTime.now;
 
@@ -80,6 +84,7 @@ class _HardwareBarcodeListenerState extends State<HardwareBarcodeListener> {
     super.initState();
     _buffer = widget.buffer ?? HardwareBarcodeBuffer();
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+    FocusManager.instance.addEarlyKeyEventHandler(_handleEarlyFocusKeyEvent);
   }
 
   @override
@@ -90,11 +95,14 @@ class _HardwareBarcodeListenerState extends State<HardwareBarcodeListener> {
     }
     if (!widget.enabled && oldWidget.enabled) {
       _buffer.reset();
+      _consumedEnterDownEvent = null;
+      _consumedEnterKey = null;
     }
   }
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_handleEarlyFocusKeyEvent);
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     super.dispose();
   }
@@ -129,10 +137,34 @@ class _HardwareBarcodeListenerState extends State<HardwareBarcodeListener> {
     return char;
   }
 
+  KeyEventResult _handleEarlyFocusKeyEvent(KeyEvent event) {
+    if (event is KeyDownEvent && identical(event, _consumedEnterDownEvent)) {
+      _consumedEnterDownEvent = null;
+      return KeyEventResult.handled;
+    }
+    if (event is KeyUpEvent &&
+        _consumedEnterKey != null &&
+        event.logicalKey == _consumedEnterKey) {
+      _consumedEnterKey = null;
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   bool _handleKeyEvent(KeyEvent event) {
-    if (!widget.enabled || event is! KeyDownEvent) {
+    if (!widget.enabled) {
       return false;
     }
+    if (event is KeyUpEvent &&
+        _consumedEnterKey != null &&
+        event.logicalKey == _consumedEnterKey) {
+      return true;
+    }
+    if (event is! KeyDownEvent) {
+      return false;
+    }
+    _consumedEnterDownEvent = null;
+    _consumedEnterKey = null;
     if (_hasEditableTextFocus()) {
       return false;
     }
@@ -149,7 +181,12 @@ class _HardwareBarcodeListenerState extends State<HardwareBarcodeListener> {
       timestamp: _now(),
     );
     if (scanned != null) {
+      if (FocusManager.instance.primaryFocus != null) {
+        _consumedEnterDownEvent = event;
+        _consumedEnterKey = event.logicalKey;
+      }
       widget.onBarcodeScanned(scanned);
+      return true;
     }
     return false;
   }
@@ -214,6 +251,8 @@ class _CollapsibleCameraScannerState extends State<CollapsibleCameraScanner> {
       return;
     }
     if (_cooldown.shouldEmit(trimmed)) {
+      unawaited(HapticFeedback.mediumImpact().catchError((_) {}));
+      unawaited(SystemSound.play(SystemSoundType.click).catchError((_) {}));
       widget.onBarcodeScanned(trimmed);
     }
   }

@@ -10,6 +10,13 @@ import 'package:pos_stok_app/features/stock/presentation/stock_screen.dart';
 
 import '../../../fakes/fake_repositories.dart';
 
+class _FailingLookupProductRepository extends FakeProductRepository {
+  @override
+  Future<Product?> getByBarcode(String businessId, String barcode) async {
+    throw StateError('Ağ zaman aşımı');
+  }
+}
+
 void main() {
   Product makeProduct({
     required String barcode,
@@ -352,6 +359,50 @@ void main() {
         find.widgetWithText(TextFormField, 'Ürün Adı'),
       );
       expect(nameField.controller?.text, 'Filtre Kahve');
+    });
+
+    testWidgets('handles getByBarcode repository errors gracefully without unhandled exception', (tester) async {
+      final failingRepo = _FailingLookupProductRepository();
+      addTearDown(failingRepo.dispose);
+
+      await failingRepo.upsertProduct(
+        'biz-1',
+        makeProduct(
+          barcode: '8690001',
+          name: 'Filtre Kahve',
+          stockQuantity: 15,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            productRepositoryProvider.overrideWithValue(failingRepo),
+            activeBusinessIdProvider.overrideWithValue('biz-1'),
+            devicePlatformProvider.overrideWithValue('windows'),
+          ],
+          child: const MaterialApp(home: StockScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Existing in-memory product opens cleanly even if repo.getByBarcode would throw.
+      await simulateHardwareScan(tester, '8690001');
+      await tester.pumpAndSettle();
+      expect(find.byType(ProductFormSheet), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'İptal'));
+      await tester.pumpAndSettle();
+
+      // Unknown barcode hits repo.getByBarcode -> throws -> SnackBar shown, no unhandled exception.
+      await simulateHardwareScan(tester, '8699999');
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ProductFormSheet), findsNothing);
+      expect(
+        find.textContaining('Barkod sorgulanırken hata oluştu'),
+        findsOneWidget,
+      );
     });
   });
 }

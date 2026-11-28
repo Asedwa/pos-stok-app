@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:pos_stok_app/features/stock/domain/product.dart';
 import 'package:pos_stok_app/features/stock/domain/product_repository.dart';
@@ -27,6 +29,37 @@ class FirestoreProductRepository implements ProductRepository {
     Duration timeout,
   ) {
     return writeFuture.timeout(timeout, onTimeout: () {});
+  }
+
+  /// Resolves a cache-first lookup with a bounded server fallback.
+  ///
+  /// Returns the cached value immediately when non-null; otherwise awaits
+  /// [readServer] up to [timeout] and falls back to `null` on timeout or
+  /// transient `unavailable` errors while rethrowing non-transient errors.
+  static Future<T?> resolveOfflineFirstLookup<T>({
+    required Future<T?> Function() readCache,
+    required Future<T?> Function() readServer,
+    required Duration timeout,
+  }) async {
+    try {
+      final cached = await readCache();
+      if (cached != null) {
+        return cached;
+      }
+    } on FirebaseException {
+      // Cache miss or unpopulated cache falls through to bounded server fetch.
+    }
+
+    try {
+      return await readServer().timeout(timeout);
+    } on TimeoutException {
+      return null;
+    } on FirebaseException catch (error) {
+      if (error.code == 'unavailable') {
+        return null;
+      }
+      rethrow;
+    }
   }
 
   /// Normalizes Firestore [Timestamp] values (and pending `null` server timestamps) to [DateTime].
@@ -127,13 +160,23 @@ class FirestoreProductRepository implements ProductRepository {
   }
 
   @override
-  Future<Product?> getByBarcode(String businessId, String barcode) async {
-    final doc = await _productsRef(businessId).doc(barcode).get();
-    final data = doc.data();
-    if (!doc.exists || data == null) {
-      return null;
+  Future<Product?> getByBarcode(String businessId, String barcode) {
+    final docRef = _productsRef(businessId).doc(barcode);
+
+    Future<Product?> readFrom([GetOptions? options]) async {
+      final doc = await docRef.get(options);
+      final data = doc.data();
+      if (!doc.exists || data == null) {
+        return null;
+      }
+      return tryFromFirestoreMap(data, fallbackBarcode: doc.id);
     }
-    return tryFromFirestoreMap(data, fallbackBarcode: doc.id);
+
+    return resolveOfflineFirstLookup<Product>(
+      readCache: () => readFrom(const GetOptions(source: Source.cache)),
+      readServer: () => readFrom(),
+      timeout: offlineWriteTimeout,
+    );
   }
 
   @override

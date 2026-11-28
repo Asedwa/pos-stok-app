@@ -155,6 +155,73 @@ void main() {
       expect((payload['createdAt'] as Timestamp).toDate(), createdAt);
       expect(payload['updatedAt'], isA<FieldValue>());
     });
+
+    test('resolveOfflineFirstLookup returns cache hit without server call and falls back cleanly on unavailable or timeout', () async {
+      var serverCalled = false;
+      final cachedProduct = Product(
+        barcode: '869001',
+        name: 'Önbellek Süt',
+        purchasePrice: 20,
+        salePrice: 30,
+        stockQuantity: 10,
+        createdAt: DateTime(2026, 11, 28, 10, 0),
+        updatedAt: DateTime(2026, 11, 28, 10, 0),
+      );
+
+      final hit = await FirestoreProductRepository.resolveOfflineFirstLookup<Product>(
+        readCache: () async => cachedProduct,
+        readServer: () async {
+          serverCalled = true;
+          return null;
+        },
+        timeout: const Duration(milliseconds: 20),
+      );
+      expect(hit, cachedProduct);
+      expect(serverCalled, isFalse);
+
+      // Cache throws unavailable -> server throws unavailable -> returns null cleanly.
+      final offlineFallback =
+          await FirestoreProductRepository.resolveOfflineFirstLookup<Product>(
+        readCache: () => Future<Product?>.error(
+          FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
+        ),
+        readServer: () => Future<Product?>.error(
+          FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
+        ),
+        timeout: const Duration(milliseconds: 20),
+      );
+      expect(offlineFallback, isNull);
+
+      // Cache misses -> server hangs past timeout -> returns null promptly.
+      final timedOut =
+          await FirestoreProductRepository.resolveOfflineFirstLookup<Product>(
+        readCache: () async => null,
+        readServer: () => Completer<Product?>().future,
+        timeout: const Duration(milliseconds: 20),
+      );
+      expect(timedOut, isNull);
+
+      // Cache misses -> server throws non-transient error -> rethrows.
+      await expectLater(
+        FirestoreProductRepository.resolveOfflineFirstLookup<Product>(
+          readCache: () async => null,
+          readServer: () => Future<Product?>.error(
+            FirebaseException(
+              plugin: 'cloud_firestore',
+              code: 'permission-denied',
+            ),
+          ),
+          timeout: const Duration(milliseconds: 20),
+        ),
+        throwsA(
+          isA<FirebaseException>().having(
+            (e) => e.code,
+            'code',
+            'permission-denied',
+          ),
+        ),
+      );
+    });
   });
 
   group('SaleRecord & FirestoreSaleRepository mapping', () {

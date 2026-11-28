@@ -279,6 +279,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Süt 1L'), findsNothing);
     });
+
+    testWidgets('preserves Alınan Tutar text in SalesScreen across tab switches', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildShell());
+      await tester.pumpAndSettle();
+
+      await simulateHardwareScan(tester, '8690001');
+      await tester.pumpAndSettle();
+
+      final paidField = find.widgetWithText(TextField, 'Alınan Tutar');
+      await tester.enterText(paidField, '125,50');
+      await tester.pump();
+
+      // Switch to Stok and back to Satış (SalesScreen is unmounted and remounted).
+      await tester.tap(find.text('Stok'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Satış'));
+      await tester.pumpAndSettle();
+
+      final restoredPaidField = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'Alınan Tutar'),
+      );
+      expect(restoredPaidField.controller?.text, '125,50');
+      expect(find.text('65,50 ₺'), findsOneWidget);
+    });
   });
 
   group('SettingsScreen', () {

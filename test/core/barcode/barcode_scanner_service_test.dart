@@ -103,6 +103,60 @@ void main() {
 
       expect(scanned, isEmpty);
     });
+
+    testWidgets('consumes Enter key on valid HID scan so focused button is not activated', (tester) async {
+      final scanned = <String>[];
+      var buttonPressedCount = 0;
+      var time = DateTime(2026, 11, 28, 12, 0, 0);
+      final buttonFocusNode = FocusNode();
+      addTearDown(buttonFocusNode.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HardwareBarcodeListener(
+            onBarcodeScanned: scanned.add,
+            now: () {
+              final current = time;
+              time = time.add(const Duration(milliseconds: 10));
+              return current;
+            },
+            child: Scaffold(
+              body: Center(
+                child: FilledButton(
+                  focusNode: buttonFocusNode,
+                  onPressed: () => buttonPressedCount++,
+                  child: const Text('Satışı Tamamla'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      buttonFocusNode.requestFocus();
+      await tester.pump();
+
+      final keys = [
+        LogicalKeyboardKey.digit8,
+        LogicalKeyboardKey.digit6,
+        LogicalKeyboardKey.digit9,
+        LogicalKeyboardKey.digit1,
+      ];
+      for (final key in keys) {
+        await tester.sendKeyDownEvent(key, character: String.fromCharCode(key.keyId));
+        await tester.sendKeyUpEvent(key);
+      }
+      final enterHandled = await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.enter,
+        character: '\n',
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      expect(scanned, ['8691']);
+      expect(enterHandled, isTrue);
+      expect(buttonPressedCount, 0);
+    });
   });
 
   group('CollapsibleCameraScanner', () {
@@ -146,6 +200,66 @@ void main() {
       await tester.tap(find.text('Kamerayı Kapat'));
       await tester.pump();
       expect(find.text('MockCamera'), findsNothing);
+    });
+
+    testWidgets('triggers haptic and click sound feedback only when scan passes cooldown', (tester) async {
+      final platformCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        platformCalls.add(call);
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final scanned = <String>[];
+      var now = DateTime(2026, 11, 28, 12, 0, 0);
+      late ValueChanged<String> emitFromCamera;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CollapsibleCameraScanner(
+              initiallyExpanded: true,
+              onBarcodeScanned: scanned.add,
+              cooldown: BarcodeScanCooldown(now: () => now),
+              scannerBuilder: (context, onRawValue) {
+                emitFromCamera = onRawValue;
+                return const Center(child: Text('MockCamera'));
+              },
+            ),
+          ),
+        ),
+      );
+
+      emitFromCamera('86901234');
+      await tester.pump();
+
+      expect(scanned, ['86901234']);
+      expect(
+        platformCalls.where((c) => c.method == 'HapticFeedback.vibrate'),
+        hasLength(1),
+      );
+      expect(
+        platformCalls.where((c) => c.method == 'SystemSound.play'),
+        hasLength(1),
+      );
+
+      // Cooldown-suppressed duplicate should not emit extra feedback.
+      emitFromCamera('86901234');
+      await tester.pump();
+
+      expect(scanned, ['86901234']);
+      expect(
+        platformCalls.where((c) => c.method == 'HapticFeedback.vibrate'),
+        hasLength(1),
+      );
+      expect(
+        platformCalls.where((c) => c.method == 'SystemSound.play'),
+        hasLength(1),
+      );
     });
   });
 }

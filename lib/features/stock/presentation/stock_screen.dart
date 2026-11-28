@@ -80,11 +80,39 @@ class _StockScreenState extends ConsumerState<StockScreen> {
 
     _isLookingUpBarcode = true;
     try {
-      final repo = ref.read(productRepositoryProvider);
-      final businessId = ref.read(activeBusinessIdProvider);
-      final existing = businessId.isEmpty
-          ? null
-          : await repo.getByBarcode(businessId, code);
+      Product? existing;
+      final cachedProducts = ref.read(productsStreamProvider).asData?.value;
+      if (cachedProducts != null) {
+        for (final product in cachedProducts) {
+          if (product.barcode == code) {
+            existing = product;
+            break;
+          }
+        }
+      }
+
+      if (existing == null) {
+        final businessId = ref.read(activeBusinessIdProvider);
+        if (businessId.isNotEmpty) {
+          try {
+            final repo = ref.read(productRepositoryProvider);
+            existing = await repo.getByBarcode(businessId, code);
+          } on Object catch (error) {
+            if (!mounted) {
+              return;
+            }
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text('Barkod sorgulanırken hata oluştu: $error'),
+                ),
+              );
+            return;
+          }
+        }
+      }
+
       if (!mounted) {
         return;
       }

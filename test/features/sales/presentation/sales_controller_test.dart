@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,6 +22,34 @@ class _FailingSaleRepository implements SaleRepository {
     required String devicePlatform,
   }) async {
     throw StateError('Bağlantı hatası');
+  }
+}
+
+class _DelayedLookupProductRepository extends FakeProductRepository {
+  Completer<Product?>? nextLookupCompleter;
+
+  @override
+  Future<Product?> getByBarcode(String businessId, String barcode) {
+    if (nextLookupCompleter != null) {
+      final completer = nextLookupCompleter!;
+      nextLookupCompleter = null;
+      return completer.future;
+    }
+    return super.getByBarcode(businessId, barcode);
+  }
+}
+
+class _DelayedCompleteSaleRepository implements SaleRepository {
+  final Completer<SaleRecord> completer = Completer<SaleRecord>();
+
+  @override
+  Future<SaleRecord> completeSale({
+    required String businessId,
+    required List<CartItem> items,
+    double? paidAmount,
+    required String devicePlatform,
+  }) {
+    return completer.future;
   }
 }
 
@@ -190,6 +221,65 @@ void main() {
       expect(failingController.state.cart.items, hasLength(1));
       expect(failingController.state.errorMessage, isNotNull);
     });
+
+    test('ignores in-flight onBarcodeScanned result if completeSale starts before lookup finishes', () async {
+      final delayedProductRepo = _DelayedLookupProductRepository();
+      final delayedSaleRepo = _DelayedCompleteSaleRepository();
+      addTearDown(delayedProductRepo.dispose);
+
+      final coffee = makeProduct(
+        barcode: '8690001',
+        name: 'Türk Kahvesi',
+        salePrice: 45.50,
+      );
+      final water = makeProduct(
+        barcode: '8690002',
+        name: 'Maden Suyu',
+        salePrice: 12.25,
+      );
+      await delayedProductRepo.upsertProduct('biz-1', coffee);
+      await delayedProductRepo.upsertProduct('biz-1', water);
+
+      final raceController = SalesController(
+        productRepository: delayedProductRepo,
+        saleRepository: delayedSaleRepo,
+        businessId: 'biz-1',
+        devicePlatform: 'windows',
+      );
+      addTearDown(raceController.dispose);
+
+      await raceController.onBarcodeScanned('8690001');
+      expect(raceController.state.cart.items, hasLength(1));
+
+      // Start an async barcode lookup that stays in flight while completeSale() starts.
+      final lookupCompleter = Completer<Product?>();
+      delayedProductRepo.nextLookupCompleter = lookupCompleter;
+      final scanFuture = raceController.onBarcodeScanned('8690002');
+
+      final saleFuture = raceController.completeSale();
+      expect(raceController.state.isSubmitting, isTrue);
+
+      // Lookup finishes while completeSale() is submitting -> must be ignored.
+      lookupCompleter.complete(water);
+      await scanFuture;
+      expect(raceController.state.isSubmitting, isTrue);
+      expect(raceController.state.cart.items, hasLength(1));
+      expect(raceController.state.cart.items.single.barcode, '8690001');
+
+      delayedSaleRepo.completer.complete(
+        SaleRecord(
+          id: 'sale-race',
+          items: raceController.state.cart.items,
+          totalAmount: 45.50,
+          paidAmount: null,
+          changeAmount: null,
+          devicePlatform: 'windows',
+          createdAt: DateTime(2026, 11, 28, 12, 5),
+        ),
+      );
+      expect(await saleFuture, isTrue);
+      expect(raceController.state.cart.items, isEmpty);
+    });
   });
 
   group('SalesScreen narrow viewport', () {
@@ -234,6 +324,64 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.widgetWithText(FilledButton, 'Satışı Tamamla'), findsOneWidget);
+    });
+
+    testWidgets('unfocuses Alınan Tutar after Satışı Tamamla so next HID scan goes to HardwareBarcodeListener', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            productRepositoryProvider.overrideWithValue(productRepo),
+            saleRepositoryProvider.overrideWithValue(saleRepo),
+            activeBusinessIdProvider.overrideWithValue('biz-1'),
+            devicePlatformProvider.overrideWithValue('windows'),
+          ],
+          child: const MaterialApp(
+            home: SalesScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> simulateHidScan(String barcode) async {
+        for (final rune in barcode.runes) {
+          final char = String.fromCharCode(rune);
+          final key = LogicalKeyboardKey(rune);
+          await tester.sendKeyDownEvent(key, character: char);
+          await tester.sendKeyUpEvent(key);
+        }
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.enter, character: '\n');
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      }
+
+      // First HID scan adds item to cart.
+      await simulateHidScan('8690001');
+      await tester.pumpAndSettle();
+      expect(find.text('Türk Kahvesi'), findsNWidgets(2));
+
+      // Focus Alınan Tutar, enter payment, and complete sale.
+      final paidField = find.widgetWithText(TextField, 'Alınan Tutar');
+      await tester.enterText(paidField, '100');
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, isNotNull);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Satışı Tamamla'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Satış tamamlandı'), findsOneWidget);
+      final paidTextField = tester.widget<TextField>(paidField);
+      expect(paidTextField.controller?.text, isEmpty);
+
+      // Next HID scan must be captured by HardwareBarcodeListener, not typed into Alınan Tutar.
+      await simulateHidScan('8690002');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Maden Suyu'), findsNWidgets(2));
+      expect(paidTextField.controller?.text, isEmpty);
     });
   });
 }

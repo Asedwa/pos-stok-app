@@ -79,7 +79,7 @@ class SalesController extends StateNotifier<SalesUiState> {
     try {
       final product =
           await _productRepository.getByBarcode(_businessId, trimmed);
-      if (!mounted) {
+      if (!mounted || state.isSubmitting) {
         return;
       }
       if (product == null) {
@@ -96,7 +96,7 @@ class SalesController extends StateNotifier<SalesUiState> {
         clearErrorMessage: true,
       );
     } on Object catch (error) {
-      if (!mounted) {
+      if (!mounted || state.isSubmitting) {
         return;
       }
       state = state.copyWith(
