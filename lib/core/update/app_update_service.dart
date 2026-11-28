@@ -10,7 +10,7 @@ import 'package:path_provider/path_provider.dart';
 /// `--dart-define=GITHUB_REPO=owner/repo`.
 const String kDefaultGitHubRepo = String.fromEnvironment(
   'GITHUB_REPO',
-  defaultValue: '',
+  defaultValue: 'Asedwa/pos-stok-app',
 );
 
 /// Parsed semantic version (`major.minor.patch`) supporting `v` prefixes and
