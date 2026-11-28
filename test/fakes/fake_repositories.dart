@@ -1,10 +1,70 @@
 import 'dart:async';
 
 import 'package:pos_stok_app/core/formatting/currency_formatter.dart';
+import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
 import 'package:pos_stok_app/features/sales/domain/sale.dart';
 import 'package:pos_stok_app/features/sales/domain/sale_repository.dart';
 import 'package:pos_stok_app/features/stock/domain/product.dart';
 import 'package:pos_stok_app/features/stock/domain/product_repository.dart';
+
+/// In-memory [AuthRepository] fake emitting auth state changes for widget and unit tests.
+class FakeAuthRepository implements AuthRepository {
+  FakeAuthRepository({AuthUser? initialUser, this._errorToThrow})
+      : _currentUser = initialUser;
+
+  final StreamController<AuthUser?> _controller =
+      StreamController<AuthUser?>.broadcast();
+  AuthUser? _currentUser;
+  Object? _errorToThrow;
+  int _nextUid = 0;
+
+  /// Current signed-in user, or `null` when signed out.
+  AuthUser? get currentUser => _currentUser;
+
+  /// Optional error injected into subsequent [signIn] / [register] calls for failure testing.
+  set errorToThrow(Object? value) => _errorToThrow = value;
+
+  @override
+  Stream<AuthUser?> authStateChanges() async* {
+    yield _currentUser;
+    yield* _controller.stream;
+  }
+
+  @override
+  Future<AuthUser> signIn(String email, String password) async {
+    if (_errorToThrow != null) {
+      throw _errorToThrow!;
+    }
+    final trimmed = email.trim();
+    if (trimmed.isEmpty || password.isEmpty) {
+      throw ArgumentError('E-posta ve şifre boş olamaz.');
+    }
+    final user = AuthUser(uid: 'fake-uid-${++_nextUid}', email: trimmed);
+    _currentUser = user;
+    if (!_controller.isClosed) {
+      _controller.add(user);
+    }
+    return user;
+  }
+
+  @override
+  Future<AuthUser> register(String email, String password) async {
+    return signIn(email, password);
+  }
+
+  @override
+  Future<void> signOut() async {
+    _currentUser = null;
+    if (!_controller.isClosed) {
+      _controller.add(null);
+    }
+  }
+
+  /// Closes the internal auth broadcast controller when the fake is disposed.
+  void dispose() {
+    _controller.close();
+  }
+}
 
 /// In-memory [ProductRepository] fake supporting live broadcast stream updates per business.
 class FakeProductRepository implements ProductRepository {
