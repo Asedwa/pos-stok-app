@@ -193,7 +193,7 @@ class _ProductFormSheetState extends ConsumerState<ProductFormSheet> {
     final note = _noteController.text.trim();
 
     final now = DateTime.now();
-    final product = Product(
+    var product = Product(
       barcode: barcode,
       name: name,
       purchasePrice: purchasePrice,
@@ -220,6 +220,17 @@ class _ProductFormSheetState extends ConsumerState<ProductFormSheet> {
     try {
       final repo = ref.read(productRepositoryProvider);
       final businessId = ref.read(activeBusinessIdProvider);
+      if (_isEditing) {
+        // Sales and syncs may have changed the stock while the form was open;
+        // apply only what the user changed instead of the number they saw.
+        final latest = await repo.getByBarcode(businessId, barcode);
+        if (latest != null) {
+          product = product.copyWith(
+            stockQuantity:
+                latest.stockQuantity + stockQuantity - _baselineStock,
+          );
+        }
+      }
       await repo.upsertProduct(businessId, product);
       if (!mounted) {
         return;
@@ -233,6 +244,58 @@ class _ProductFormSheetState extends ConsumerState<ProductFormSheet> {
       setState(() {
         _isSaving = false;
         _submitError = 'Ürün kaydedilemedi: $error';
+      });
+    }
+  }
+
+  Future<void> _delete() async {
+    final existing = widget.initialProduct;
+    if (existing == null || _isSaving || _isRestocking) {
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Ürün silinsin mi?'),
+        content: Text(
+          '"${existing.name}" stok listesinden ve eşitlenen diğer '
+          'cihazlardan silinir. Geçmiş satışları korunur.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Ürünü Sil'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    setState(() {
+      _isSaving = true;
+      _submitError = null;
+    });
+    try {
+      await ref.read(productRepositoryProvider).deleteProduct(
+            ref.read(activeBusinessIdProvider),
+            existing.barcode,
+          );
+      if (!mounted) {
+        return;
+      }
+      Navigator.of(context).pop(true);
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _isSaving = false;
+        _submitError = 'Ürün silinemedi: $error';
       });
     }
   }
@@ -489,6 +552,16 @@ class _ProductFormSheetState extends ConsumerState<ProductFormSheet> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
+                    if (_isEditing) ...[
+                      TextButton(
+                        onPressed: busy ? null : _delete,
+                        style: TextButton.styleFrom(
+                          foregroundColor: theme.colorScheme.error,
+                        ),
+                        child: const Text('Sil'),
+                      ),
+                      const Spacer(),
+                    ],
                     TextButton(
                       onPressed:
                           busy ? null : () => Navigator.of(context).pop(false),

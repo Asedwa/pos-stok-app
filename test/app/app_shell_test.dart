@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pos_stok_app/app/app_shell.dart';
 import 'package:pos_stok_app/core/providers/app_providers.dart';
+import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
 import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
 import 'package:pos_stok_app/features/auth/presentation/login_screen.dart';
 import 'package:pos_stok_app/features/sales/presentation/sales_screen.dart';
@@ -113,6 +116,35 @@ void main() {
       ),
     );
   }
+
+  testWidgets('AppShell warns when data was recovered from the backup',
+      (tester) async {
+    final dir = Directory.systemTemp.createTempSync('pos_shell_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/data.json')..writeAsStringSync('{bozuk');
+    File('${file.path}.bak').writeAsStringSync('{"products":[],"sales":[]}');
+    final engine = LocalStorageEngine(storageFile: file);
+    await tester.runAsync(engine.load);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          localStorageEngineProvider.overrideWithValue(engine),
+          productRepositoryProvider.overrideWithValue(productRepo),
+          saleRepositoryProvider.overrideWithValue(saleRepo),
+          activeBusinessIdProvider.overrideWithValue('biz-1'),
+          githubUpdateRepoProvider.overrideWith((ref) => ''),
+        ],
+        child: const MaterialApp(home: AppShell(currentUser: testUser)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Veriler yedekten açıldı'), findsOneWidget);
+    await tester.tap(find.text('Tamam'));
+    await tester.pumpAndSettle();
+    expect(find.text('Veriler yedekten açıldı'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   group('AppShell', () {
     testWidgets('opens on Satış Modu by default and renders NavigationRail on 1280px desktop', (tester) async {

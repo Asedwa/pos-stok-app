@@ -25,11 +25,10 @@ class SyncFileTransferService {
     required String devicePlatform,
   }) async {
     final now = DateTime.now();
-    final package = SyncPackage(
+    final package = SyncPackage.fromEngine(
+      engine,
       exportedAt: now,
       devicePlatform: devicePlatform,
-      products: engine.currentProducts(),
-      sales: engine.currentSales(),
     );
     final jsonContent = package.toJsonString();
     final bytes = Uint8List.fromList(utf8.encode(jsonContent));

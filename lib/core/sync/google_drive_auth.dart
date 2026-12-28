@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
+import 'package:pos_stok_app/core/sync/google_drive_exception.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// Google Drive hidden app-data folder scope (least-privilege access).
 const String kGoogleDriveAppDataScope =
     'https://www.googleapis.com/auth/drive.appdata';
 
-/// Build-time optional Google Desktop OAuth credentials for Windows.
+/// OAuth client of type "Desktop app" compiled into releases by CI. Google does
+/// not treat a desktop client's secret as confidential.
 const String kDefaultGoogleDesktopClientId = String.fromEnvironment(
   'GOOGLE_DESKTOP_CLIENT_ID',
   defaultValue: '',
@@ -91,45 +95,49 @@ class GoogleDriveAuthService {
   GoogleDriveAuthService({
     this.tokenFile,
     this.desktopConfigFile,
-  });
+    this.embeddedConfig = const GoogleDriveDesktopConfig(),
+    Future<bool> Function(Uri url)? openBrowser,
+    Uri? tokenEndpoint,
+    Uri? userInfoEndpoint,
+  })  : _desktopConfig = embeddedConfig,
+        _openBrowser = openBrowser ?? _openExternalBrowser,
+        _tokenEndpoint =
+            tokenEndpoint ?? Uri.parse('https://oauth2.googleapis.com/token'),
+        _userInfoEndpoint = userInfoEndpoint ??
+            Uri.parse('https://www.googleapis.com/oauth2/v2/userinfo');
+
+  static Future<bool> _openExternalBrowser(Uri url) =>
+      launchUrl(url, mode: LaunchMode.externalApplication);
 
   final File? tokenFile;
   final File? desktopConfigFile;
 
+  /// Client shipped with the app. When present it is always used, so a client
+  /// typed in by hand in an older version cannot get in the way.
+  final GoogleDriveDesktopConfig embeddedConfig;
+
+  final Future<bool> Function(Uri url) _openBrowser;
+  final Uri _tokenEndpoint;
+  final Uri _userInfoEndpoint;
+
   GoogleDriveSession? _cachedSession;
-  GoogleDriveDesktopConfig _desktopConfig = const GoogleDriveDesktopConfig();
+  GoogleDriveDesktopConfig _desktopConfig;
 
   GoogleDriveSession? get currentSession => _cachedSession;
   GoogleDriveDesktopConfig get desktopConfig => _desktopConfig;
 
-  /// Loads saved OAuth config (if any) and restores a prior session silently.
+  /// Loads the saved session, or returns `null` when no account is connected.
+  ///
+  /// Works offline: an expired token is renewed by [getValidAccessToken].
   Future<GoogleDriveSession?> restoreSession() async {
+    if (_cachedSession != null) return _cachedSession;
     await loadDesktopConfig();
-
-    final stored = await _readStoredToken();
-    if (stored == null) return null;
-    if (!stored.isExpired && stored.accessToken.isNotEmpty) {
-      _cachedSession = stored;
-      return stored;
-    }
-    if (stored.refreshToken != null &&
-        stored.refreshToken!.isNotEmpty &&
-        _desktopConfig.isConfigured) {
-      try {
-        final refreshed = await _refreshDesktopToken(stored);
-        _cachedSession = refreshed;
-        await _writeStoredToken(refreshed);
-        return refreshed;
-      } on Object {
-        return null;
-      }
-    }
-    return null;
+    return _cachedSession = await _readStoredToken();
   }
 
   Future<GoogleDriveDesktopConfig> loadDesktopConfig() async {
     final file = desktopConfigFile;
-    if (file == null || !await file.exists()) {
+    if (embeddedConfig.isConfigured || file == null || !await file.exists()) {
       return _desktopConfig;
     }
     try {
@@ -156,8 +164,8 @@ class GoogleDriveAuthService {
   Future<GoogleDriveSession> signIn() async {
     await loadDesktopConfig();
     if (!_desktopConfig.isConfigured) {
-      throw StateError(
-        'Google OAuth Client ID tanımlı değil. Google Cloud Console\'dan '
+      throw GoogleDriveException(
+        'Bu sürümde Google bağlantı kimliği yok. Google Cloud Console\'dan '
         '"Desktop app" türünde bir OAuth Client ID oluşturup yukarıdaki kutuya girin.',
       );
     }
@@ -170,21 +178,23 @@ class GoogleDriveAuthService {
 
   /// Returns a fresh, valid access token or `null` if not signed in.
   Future<String?> getValidAccessToken() async {
-    final current = _cachedSession ?? await restoreSession();
+    final current = await restoreSession();
     if (current == null) return null;
     if (!current.isExpired && current.accessToken.isNotEmpty) {
       return current.accessToken;
     }
-    if (current.refreshToken != null &&
-        current.refreshToken!.isNotEmpty &&
-        _desktopConfig.isConfigured) {
-      final refreshed = await _refreshDesktopToken(current);
-      _cachedSession = refreshed;
-      await _writeStoredToken(refreshed);
-      return refreshed.accessToken;
+    if ((current.refreshToken ?? '').isEmpty || !_desktopConfig.isConfigured) {
+      await signOut();
+      throw GoogleDriveException(_reconnectMessage);
     }
-    return null;
+    final refreshed = await _refreshDesktopToken(current);
+    _cachedSession = refreshed;
+    await _writeStoredToken(refreshed);
+    return refreshed.accessToken;
   }
+
+  static const String _reconnectMessage =
+      'Google oturumu sona ermiş. Google hesabınızı yeniden bağlayın.';
 
   Future<void> signOut() async {
     _cachedSession = null;
@@ -194,60 +204,47 @@ class GoogleDriveAuthService {
     }
   }
 
+  static String _randomToken() {
+    final random = Random.secure();
+    return base64UrlEncode(List.generate(48, (_) => random.nextInt(256)));
+  }
+
   Future<GoogleDriveSession> _signInDesktopLoopback(
     GoogleDriveDesktopConfig config,
   ) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final redirectUri = 'http://127.0.0.1:${server.port}';
-    final authUri = Uri.https('accounts.google.com', '/o/oauth2/v2/auth', {
-      'client_id': config.clientId.trim(),
-      'redirect_uri': redirectUri,
-      'response_type': 'code',
-      'scope': '$kGoogleDriveAppDataScope email',
-      'access_type': 'offline',
-      'prompt': 'consent',
-    });
-
-    final launched = await launchUrl(
-      authUri,
-      mode: LaunchMode.externalApplication,
-    );
-    if (!launched) {
-      await server.close(force: true);
-      throw StateError('Tarayıcı açılamadı.');
-    }
-
     try {
-      final request = await server.first.timeout(const Duration(minutes: 3));
-      final code = request.uri.queryParameters['code'];
-      final error = request.uri.queryParameters['error'];
+      final redirectUri = 'http://127.0.0.1:${server.port}';
+      final state = _randomToken();
+      final codeVerifier = _randomToken();
+      final codeChallenge =
+          base64UrlEncode(sha256.convert(ascii.encode(codeVerifier)).bytes)
+              .replaceAll('=', '');
+      final authUri = Uri.https('accounts.google.com', '/o/oauth2/v2/auth', {
+        'client_id': config.clientId.trim(),
+        'redirect_uri': redirectUri,
+        'response_type': 'code',
+        'scope': '$kGoogleDriveAppDataScope email',
+        'access_type': 'offline',
+        'prompt': 'consent',
+        'state': state,
+        'code_challenge': codeChallenge,
+        'code_challenge_method': 'S256',
+      });
 
-      request.response.headers.contentType = ContentType.html;
-      if (code != null && code.isNotEmpty) {
-        request.response.write(
-          '<html><body style="font-family:sans-serif;text-align:center;padding:40px">'
-          '<h2>Google Drive Bağlandı</h2>'
-          '<p>Bu pencereyi kapatıp POS &amp; Stok uygulamasına dönebilirsiniz.</p>'
-          '</body></html>',
-        );
-      } else {
-        request.response.write(
-          '<html><body style="font-family:sans-serif;text-align:center;padding:40px">'
-          '<h2>Bağlantı İptal Edildi</h2>'
-          '<p>Hata: ${error ?? 'Bilinmiyor'}</p>'
-          '</body></html>',
-        );
-      }
-      await request.response.close();
-
-      if (code == null || code.isEmpty) {
-        throw StateError(
-          'Google oturum açma iptal edildi (${error ?? 'kod alınamadı'}).',
-        );
+      if (!await _openBrowser(authUri)) {
+        throw GoogleDriveException('Tarayıcı açılamadı.');
       }
 
+      final code = await _waitForCode(server, state).timeout(
+        const Duration(minutes: 3),
+        onTimeout: () => throw GoogleDriveException(
+          'Google girişi 3 dakika içinde tamamlanmadı. Yeniden deneyin.',
+        ),
+      );
       return await _exchangeCodeForToken(
         code: code,
+        codeVerifier: codeVerifier,
         redirectUri: redirectUri,
         config: config,
       );
@@ -256,13 +253,48 @@ class GoogleDriveAuthService {
     }
   }
 
+  /// Waits for Google's redirect, ignoring anything else the browser requests
+  /// (such as a favicon) and redirects that this sign-in did not start.
+  Future<String> _waitForCode(HttpServer server, String state) async {
+    await for (final request in server) {
+      final query = request.uri.queryParameters;
+      final code = query['code'] ?? '';
+      final error = query['error'];
+      if (query['state'] != state || (code.isEmpty && error == null)) {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+        continue;
+      }
+
+      final connected = code.isNotEmpty;
+      request.response.headers.contentType = ContentType.html;
+      request.response.write(
+        '<html><head><meta name="viewport" content="width=device-width"></head>'
+        '<body style="font-family:sans-serif;text-align:center;padding:40px">'
+        '<h2>${connected ? 'Giriş tamamlandı' : 'Giriş iptal edildi'}</h2>'
+        '<p>Bu sayfayı kapatıp POS &amp; Stok uygulamasına dönün.</p>'
+        '</body></html>',
+      );
+      await request.response.close();
+      if (connected) return code;
+      throw GoogleDriveException(
+        error == 'access_denied'
+            ? 'Google girişi iptal edildi veya bu hesaba izin verilmedi.'
+            : 'Google girişi tamamlanamadı ($error).',
+      );
+    }
+    throw GoogleDriveException('Google girişi tamamlanamadı.');
+  }
+
   Future<GoogleDriveSession> _exchangeCodeForToken({
     required String code,
+    required String codeVerifier,
     required String redirectUri,
     required GoogleDriveDesktopConfig config,
   }) async {
     final bodyParams = <String, String>{
       'code': code,
+      'code_verifier': codeVerifier,
       'client_id': config.clientId.trim(),
       'redirect_uri': redirectUri,
       'grant_type': 'authorization_code',
@@ -272,14 +304,22 @@ class GoogleDriveAuthService {
     }
 
     final tokenJson = await _postForm(
-      Uri.parse('https://oauth2.googleapis.com/token'),
+      _tokenEndpoint,
       bodyParams,
     );
     final accessToken = tokenJson['access_token'] as String? ?? '';
     final refreshToken = tokenJson['refresh_token'] as String?;
     final expiresIn = (tokenJson['expires_in'] as num?)?.toInt() ?? 3600;
     if (accessToken.isEmpty) {
-      throw StateError('Google erişim belirteci (access_token) alınamadı.');
+      throw GoogleDriveException('Google erişim izni alınamadı.');
+    }
+    // Google lets the user leave individual permissions unticked.
+    final granted = (tokenJson['scope'] as String? ?? '').split(' ');
+    if (!granted.contains(kGoogleDriveAppDataScope)) {
+      throw GoogleDriveException(
+        'Drive izni verilmedi. Yeniden bağlanın ve Google sayfasında '
+        'Google Drive kutusunu işaretleyin.',
+      );
     }
 
     final email = await _fetchUserEmail(accessToken);
@@ -304,13 +344,13 @@ class GoogleDriveAuthService {
     }
 
     final tokenJson = await _postForm(
-      Uri.parse('https://oauth2.googleapis.com/token'),
+      _tokenEndpoint,
       bodyParams,
     );
     final accessToken = tokenJson['access_token'] as String? ?? '';
     final expiresIn = (tokenJson['expires_in'] as num?)?.toInt() ?? 3600;
     if (accessToken.isEmpty) {
-      throw StateError('Google oturumu yenilenemedi.');
+      throw GoogleDriveException('Google oturumu yenilenemedi.');
     }
     return GoogleDriveSession(
       email: prior.email,
@@ -324,7 +364,7 @@ class GoogleDriveAuthService {
     final client = HttpClient();
     try {
       final req = await client.getUrl(
-        Uri.parse('https://www.googleapis.com/oauth2/v2/userinfo'),
+        _userInfoEndpoint,
       );
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
       final res = await req.close();
@@ -358,8 +398,17 @@ class GoogleDriveAuthService {
       final body = await res.transform(utf8.decoder).join();
       final decoded = jsonDecode(body);
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        final errDesc = decoded is Map ? decoded['error_description'] : body;
-        throw HttpException('Google OAuth hatası: $errDesc');
+        final code = decoded is Map ? decoded['error'] : null;
+        // Revoked, expired, or issued to a different OAuth client.
+        if ((code == 'invalid_grant' || code == 'unauthorized_client') &&
+            fields.containsKey('refresh_token')) {
+          await signOut();
+          throw GoogleDriveException(_reconnectMessage);
+        }
+        final detail = decoded is Map ? decoded['error_description'] : null;
+        throw GoogleDriveException(
+          'Google girişi reddetti: ${detail ?? code ?? 'HTTP ${res.statusCode}'}',
+        );
       }
       return Map<String, dynamic>.from(decoded as Map);
     } finally {

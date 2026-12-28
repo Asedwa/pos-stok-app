@@ -404,5 +404,39 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets('deletes a product only after confirmation', (tester) async {
+      await tester.pumpWidget(buildTestApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Süt 1L'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sil'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Vazgeç'));
+      await tester.pumpAndSettle();
+      expect(await productRepo.getByBarcode('biz-1', '8690002'), isNotNull);
+
+      await tester.tap(find.text('Sil'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ürünü Sil'));
+      await tester.pumpAndSettle();
+      expect(await productRepo.getByBarcode('biz-1', '8690002'), isNull);
+      expect(find.text('Süt 1L'), findsNothing);
+    });
+
+    testWidgets('saving the form keeps a sale made while it was open',
+        (tester) async {
+      await tester.pumpWidget(buildTestApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Süt 1L'));
+      await tester.pumpAndSettle();
+
+      await productRepo.adjustStock('biz-1', '8690002', -2);
+      await tester.tap(find.text('Kaydet'));
+      await tester.pumpAndSettle();
+      final saved = await productRepo.getByBarcode('biz-1', '8690002');
+      expect(saved?.stockQuantity, 1);
+    });
   });
 }

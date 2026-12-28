@@ -383,5 +383,17 @@ void main() {
       expect(find.text('Maden Suyu'), findsNWidgets(2));
       expect(paidTextField.controller?.text, isEmpty);
     });
+
+    test('completeSale refuses a short payment and keeps the cart', () async {
+      await controller.onBarcodeScanned('8690001');
+      controller.setPaidAmount(20);
+      expect(await controller.completeSale(), isFalse);
+      expect(controller.state.errorMessage, contains('25,50 ₺'));
+      expect(controller.state.cart.items, hasLength(1));
+      expect(saleRepo.salesFor('biz-1'), isEmpty);
+
+      controller.setPaidAmount(45.50);
+      expect(await controller.completeSale(), isTrue);
+    });
   });
 }

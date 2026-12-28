@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
+import 'package:pos_stok_app/core/storage/stock_ledger.dart';
 import 'package:pos_stok_app/features/sales/domain/sale.dart';
 import 'package:pos_stok_app/features/stock/domain/product.dart';
 
@@ -13,15 +14,35 @@ class SyncPackage {
     required this.devicePlatform,
     required this.products,
     required this.sales,
+    this.ledger,
   });
 
-  static const int currentSchemaVersion = 1;
+  /// Everything [engine] knows, ready to send to another device.
+  factory SyncPackage.fromEngine(
+    LocalStorageEngine engine, {
+    required DateTime exportedAt,
+    required String devicePlatform,
+  }) {
+    return SyncPackage(
+      exportedAt: exportedAt,
+      devicePlatform: devicePlatform,
+      products: engine.currentProducts(),
+      sales: engine.currentSales().toList()
+        ..sort((a, b) => a.id.compareTo(b.id)),
+      ledger: StockLedger.fromMap(engine.exportLedger()),
+    );
+  }
+
+  static const int currentSchemaVersion = 2;
 
   final int schemaVersion;
   final DateTime exportedAt;
   final String devicePlatform;
   final List<Product> products;
   final List<SaleRecord> sales;
+
+  /// Stock records; `null` in files created by v1.2.1 and older.
+  final StockLedger? ledger;
 
   Map<String, dynamic> toMap() {
     return {
@@ -31,7 +52,19 @@ class SyncPackage {
       'devicePlatform': devicePlatform,
       'products': products.map((p) => p.toMap()).toList(),
       'sales': sales.map((s) => s.toMap()).toList(),
+      if (ledger != null) 'stockLedger': ledger!.toMap(),
     };
+  }
+
+  /// Whether both packages hold the same data, ignoring who exported it when.
+  bool hasSameContentAs(SyncPackage other) {
+    String content(SyncPackage p) => jsonEncode(
+          p.toMap()
+            ..remove('exportedAt')
+            ..remove('devicePlatform')
+            ..remove('schemaVersion'),
+        );
+    return content(this) == content(other);
   }
 
   String toJsonString() => const JsonEncoder.withIndent('  ').convert(toMap());
@@ -74,12 +107,16 @@ class SyncPackage {
       final exportedAt = rawExportedAt is String
           ? DateTime.parse(rawExportedAt)
           : DateTime.now();
+      final rawLedger = decoded['stockLedger'];
       return SyncPackage(
         schemaVersion: version.toInt(),
         exportedAt: exportedAt,
         devicePlatform: (decoded['devicePlatform'] as String?) ?? 'other',
         products: List.unmodifiable(products),
         sales: List.unmodifiable(sales),
+        ledger: rawLedger is Map
+            ? StockLedger.fromMap(Map<String, dynamic>.from(rawLedger))
+            : null,
       );
     } on Object {
       throw const FormatException(
@@ -94,17 +131,22 @@ class SyncMergeResult {
   const SyncMergeResult({
     required this.addedProducts,
     required this.updatedProducts,
+    this.removedProducts = 0,
     required this.appliedSales,
     required this.totalStockDeducted,
   });
 
   final int addedProducts;
   final int updatedProducts;
+  final int removedProducts;
   final int appliedSales;
   final int totalStockDeducted;
 
   bool get hasChanges =>
-      addedProducts > 0 || updatedProducts > 0 || appliedSales > 0;
+      addedProducts > 0 ||
+      updatedProducts > 0 ||
+      removedProducts > 0 ||
+      appliedSales > 0;
 
   String get summaryMessage {
     if (!hasChanges) {
@@ -117,6 +159,9 @@ class SyncMergeResult {
     if (updatedProducts > 0) {
       parts.add('$updatedProducts ürün güncellendi');
     }
+    if (removedProducts > 0) {
+      parts.add('$removedProducts ürün silindi');
+    }
     if (appliedSales > 0) {
       parts.add(
         '$appliedSales yeni satış işlendi ($totalStockDeducted adet stoktan düşüldü)',
@@ -126,106 +171,9 @@ class SyncMergeResult {
   }
 }
 
-/// Merges [incoming] products and unseen sales into [engine] idempotently:
-/// - New barcodes are added with their current stock from the file.
-/// - Unseen sales (by `sale.id`) deduct stock from existing barcodes and are
-///   recorded locally so re-importing the same file never double-deducts.
-/// - Existing products with newer `updatedAt` update metadata (and stock when
-///   no unseen sales already adjusted that barcode).
+/// Merges [incoming] into [engine]; see [LocalStorageEngine.merge].
 Future<SyncMergeResult> mergeSyncPackageIntoLocal({
   required LocalStorageEngine engine,
   required SyncPackage incoming,
-}) async {
-  final mergedProducts = <String, Product>{
-    for (final p in engine.currentProducts()) p.barcode: p,
-  };
-  final existingSaleIds = engine.currentSales().map((s) => s.id).toSet();
-
-  // Identify sales that have not yet been applied on this device.
-  final unseenSales = incoming.sales
-      .where((sale) => !existingSaleIds.contains(sale.id))
-      .toList();
-
-  final unseenDeductionsByBarcode = <String, int>{};
-  for (final sale in unseenSales) {
-    for (final item in sale.items) {
-      unseenDeductionsByBarcode[item.barcode] =
-          (unseenDeductionsByBarcode[item.barcode] ?? 0) + item.quantity;
-    }
-  }
-
-  var addedProducts = 0;
-  var updatedProducts = 0;
-  var totalStockDeducted = 0;
-  final newlyAddedBarcodes = <String>{};
-
-  for (final incomingProduct in incoming.products) {
-    final existing = mergedProducts[incomingProduct.barcode];
-    if (existing == null) {
-      // Incoming product's stockQuantity already reflects sales made on the source device.
-      mergedProducts[incomingProduct.barcode] = incomingProduct;
-      newlyAddedBarcodes.add(incomingProduct.barcode);
-      addedProducts += 1;
-      continue;
-    }
-
-    final unseenDeduction =
-        unseenDeductionsByBarcode[incomingProduct.barcode] ?? 0;
-    final isNewer = incomingProduct.updatedAt.isAfter(existing.updatedAt);
-
-    if (unseenDeduction > 0) {
-      // Apply unseen sale stock deduction on top of local stock, plus newer metadata if any.
-      final updated = (isNewer
-              ? existing.copyWith(
-                  name: incomingProduct.name,
-                  purchasePrice: incomingProduct.purchasePrice,
-                  salePrice: incomingProduct.salePrice,
-                  lowStockThreshold: incomingProduct.lowStockThreshold,
-                  note: incomingProduct.note,
-                  updatedAt: incomingProduct.updatedAt,
-                )
-              : existing)
-          .copyWith(
-        stockQuantity: existing.stockQuantity - unseenDeduction,
-      );
-      mergedProducts[incomingProduct.barcode] = updated;
-      totalStockDeducted += unseenDeduction;
-      if (isNewer) {
-        updatedProducts += 1;
-      }
-    } else if (isNewer) {
-      // No unseen sales for this barcode, so accept the newer product snapshot (e.g. restock/price edit).
-      mergedProducts[incomingProduct.barcode] = incomingProduct;
-      updatedProducts += 1;
-    }
-  }
-
-  // Handle unseen sales referencing an existing local barcode that wasn't in incoming.products.
-  for (final entry in unseenDeductionsByBarcode.entries) {
-    if (newlyAddedBarcodes.contains(entry.key)) continue;
-    final inIncomingProducts =
-        incoming.products.any((p) => p.barcode == entry.key);
-    if (inIncomingProducts) continue;
-    final existing = mergedProducts[entry.key];
-    if (existing != null) {
-      mergedProducts[entry.key] = existing.copyWith(
-        stockQuantity: existing.stockQuantity - entry.value,
-      );
-      totalStockDeducted += entry.value;
-    }
-  }
-
-  if (addedProducts > 0 || updatedProducts > 0 || unseenSales.isNotEmpty) {
-    await engine.applyMergedState(
-      updatedProducts: mergedProducts,
-      addedSales: unseenSales,
-    );
-  }
-
-  return SyncMergeResult(
-    addedProducts: addedProducts,
-    updatedProducts: updatedProducts,
-    appliedSales: unseenSales.length,
-    totalStockDeducted: totalStockDeducted,
-  );
-}
+}) =>
+    engine.merge(incoming);

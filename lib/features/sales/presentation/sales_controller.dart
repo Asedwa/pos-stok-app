@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:pos_stok_app/core/formatting/currency_formatter.dart';
 import 'package:pos_stok_app/core/providers/app_providers.dart';
 import 'package:pos_stok_app/features/sales/domain/sale.dart';
 import 'package:pos_stok_app/features/sales/domain/sale_repository.dart';
@@ -137,6 +138,13 @@ class SalesController extends StateNotifier<SalesUiState> {
     if (state.cart.items.isEmpty) {
       state = state.copyWith(
         errorMessage: 'Sepet boş. Satış tamamlamak için ürün okutun.',
+      );
+      return false;
+    }
+    final shortage = state.cart.shortageAmount;
+    if (shortage > 0) {
+      state = state.copyWith(
+        errorMessage: 'Alınan tutar eksik: ${formatTry(shortage)} daha gerekli.',
       );
       return false;
     }

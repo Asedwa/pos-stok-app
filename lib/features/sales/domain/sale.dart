@@ -144,6 +144,13 @@ class CartState {
   double? get changeAmount =>
       paidAmount == null ? null : roundMoney(paidAmount! - totalAmount);
 
+  /// Amount still missing when less than the total was received, otherwise 0.
+  /// An unset [paidAmount] means the exact amount was paid.
+  double get shortageAmount {
+    final change = changeAmount;
+    return change != null && change < 0 ? -change : 0;
+  }
+
   /// Adds one unit of [product] to the cart and records it as [lastScannedProduct].
   CartState addProduct(Product product) {
     final existingIndex =

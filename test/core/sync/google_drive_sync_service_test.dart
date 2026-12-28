@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
 import 'package:pos_stok_app/core/sync/google_drive_auth.dart';
+import 'package:pos_stok_app/core/sync/google_drive_auto_sync.dart';
 import 'package:pos_stok_app/core/sync/google_drive_sync_service.dart';
 import 'package:pos_stok_app/features/sales/domain/sale.dart';
 import 'package:pos_stok_app/features/stock/domain/product.dart';
@@ -11,6 +12,11 @@ class _FakeGoogleDriveAuth extends GoogleDriveAuthService {
   _FakeGoogleDriveAuth(this._token);
 
   final String? _token;
+
+  @override
+  Future<GoogleDriveSession?> restoreSession() async => _token == null
+      ? null
+      : GoogleDriveSession(email: 'test', accessToken: _token);
 
   @override
   Future<String?> getValidAccessToken() async => _token;
@@ -172,5 +178,93 @@ void main() {
       throwsA(isA<StateError>()),
     );
     await engine.dispose();
+  });
+
+  test('uploads only when Drive is missing something', () async {
+    final transport = _InMemoryDriveTransport();
+    final service = GoogleDriveSyncService(
+      authService: _FakeGoogleDriveAuth('token'),
+      transport: transport,
+    );
+    final t = DateTime(2026, 12, 1);
+    final engine = LocalStorageEngine(storageFile: File('${tempDir.path}/a'));
+    Future<void> sync() =>
+        service.syncNow(engine: engine, devicePlatform: 'windows');
+    await engine.upsertProduct(
+      Product(
+        barcode: '1',
+        name: 'Su',
+        purchasePrice: 5,
+        salePrice: 10,
+        stockQuantity: 10,
+        createdAt: t,
+        updatedAt: t,
+      ),
+    );
+    await sync();
+    await sync();
+    expect((transport.createCalls, transport.updateCalls), (1, 0));
+    await engine.adjustStock('1', 5);
+    await sync();
+    expect((transport.createCalls, transport.updateCalls), (1, 1));
+  });
+
+  test('auto sync uploads local changes by itself and survives errors',
+      () async {
+    final transport = _InMemoryDriveTransport();
+    final service = GoogleDriveSyncService(
+      authService: _FakeGoogleDriveAuth('token'),
+      transport: transport,
+    );
+    final t = DateTime(2026, 12, 1);
+    final engine = LocalStorageEngine(storageFile: File('${tempDir.path}/a'));
+    final autoSync = GoogleDriveAutoSync(
+      engine: engine,
+      service: service,
+      devicePlatform: 'windows',
+      changeDelay: const Duration(milliseconds: 20),
+    )..start();
+    Future<void> waitFor(bool Function() condition) async {
+      for (var i = 0; i < 200 && !condition(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(condition(), isTrue);
+    }
+
+    await waitFor(() => transport.createCalls == 1);
+    Product product(String barcode) => Product(
+          barcode: barcode,
+          name: 'Su',
+          purchasePrice: 5,
+          salePrice: 10,
+          stockQuantity: 10,
+          createdAt: t,
+          updatedAt: t,
+        );
+    await engine.upsertProduct(product('1'));
+    await waitFor(() => transport.content!.contains('"barcode": "1"'));
+
+    final good = transport.content;
+    transport.content = 'bozuk';
+    await engine.upsertProduct(product('2'));
+    await waitFor(() => service.status.value.error != null);
+    transport.content = good;
+    await engine.upsertProduct(product('3'));
+    await waitFor(
+      () =>
+          transport.content!.contains('"barcode": "2"') &&
+          service.status.value.error == null,
+    );
+    autoSync.dispose();
+  });
+
+  test('Drive errors say what to do', () {
+    String message(String reason) => driveErrorFrom(
+          403,
+          '{"error":{"errors":[{"reason":"$reason"}]}}',
+        ).toString();
+    expect(message('accessNotConfigured'), contains('API açık değil'));
+    expect(message('insufficientPermissions'), contains('Drive izni eksik'));
+    expect(driveErrorFrom(500, '<html>').toString(), contains('HTTP 500'));
   });
 }

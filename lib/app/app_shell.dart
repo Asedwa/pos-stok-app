@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pos_stok_app/core/providers/app_providers.dart';
+import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
+import 'package:pos_stok_app/core/sync/google_drive_auto_sync.dart';
 import 'package:pos_stok_app/core/update/app_update_service.dart';
 import 'package:pos_stok_app/core/update/update_dialog.dart';
 import 'package:pos_stok_app/features/auth/domain/auth_repository.dart';
@@ -35,30 +37,70 @@ class _AppShellState extends ConsumerState<AppShell> {
   int _selectedIndex = 0;
   String? _pendingBarcodeToCreate;
   bool _hasCheckedStartupUpdate = false;
+  GoogleDriveAutoSync? _autoSync;
+  AppLifecycleListener? _lifecycleListener;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_checkStartupUpdateSilently());
-      unawaited(_syncGoogleDriveOnStartupSilently());
+      _startAutoSync();
+      unawaited(
+        _warnAboutDamagedData().then((_) => _checkStartupUpdateSilently()),
+      );
     });
   }
 
-  Future<void> _syncGoogleDriveOnStartupSilently() async {
+  void _startAutoSync() {
     final engine = ref.read(localStorageEngineProvider);
     if (engine == null || !mounted) return;
-    try {
-      final authService = ref.read(googleDriveAuthServiceProvider);
-      final session = await authService.restoreSession();
-      if (session == null || !mounted) return;
-      await ref.read(googleDriveSyncServiceProvider).syncNow(
-            engine: engine,
-            devicePlatform: ref.read(devicePlatformProvider),
-          );
-    } on Object {
-      // Offline or unconfigured Drive sync must never disrupt startup.
-    }
+    final autoSync = GoogleDriveAutoSync(
+      engine: engine,
+      service: ref.read(googleDriveSyncServiceProvider),
+      devicePlatform: ref.read(devicePlatformProvider),
+    )..start();
+    _autoSync = autoSync;
+    _lifecycleListener = AppLifecycleListener(
+      onResume: () => unawaited(autoSync.syncIfConnected()),
+    );
+  }
+
+  Future<void> _warnAboutDamagedData() async {
+    final outcome = ref.read(localStorageEngineProvider)?.loadOutcome;
+    if (outcome == null || outcome == LocalLoadOutcome.ok || !mounted) return;
+    final recovered = outcome == LocalLoadOutcome.recoveredFromBackup;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_outlined, size: 32),
+        title: Text(
+          recovered ? 'Veriler yedekten açıldı' : 'Kayıtlı veriler okunamadı',
+        ),
+        content: Text(
+          recovered
+              ? 'Kayıt dosyası bozulmuştu. Bir önceki kayıt açıldı; en son '
+                  'yaptığınız işlem eksik olabilir, lütfen kontrol edin.'
+              : 'Kayıt dosyası ve yedeği bozulmuş, bu yüzden liste boş açıldı. '
+                  'Bozuk dosyalar silinmedi. Ayarlar bölümünden Google Drive\'a '
+                  'bağlanarak veya bir aktarım dosyası seçerek verilerinizi '
+                  'geri yükleyebilirsiniz.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Tamam'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycleListener?.dispose();
+    _autoSync?.dispose();
+    super.dispose();
   }
 
   Future<void> _checkStartupUpdateSilently() async {

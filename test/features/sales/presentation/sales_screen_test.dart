@@ -130,5 +130,51 @@ void main() {
       expect(jumpedBarcode, '8699999');
       expect(find.text('Barkod bulunamadı: 8699999'), findsNothing);
     });
+
+    testWidgets('short payment shows the missing amount and blocks the sale',
+        (tester) async {
+      await tester.pumpWidget(buildTestApp(platform: 'windows'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Barkod okutun veya yazın...'),
+        '8690001',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Alınan Tutar'),
+        '50',
+      );
+      await tester.pump();
+
+      expect(find.text('Eksik Tutar'), findsOneWidget);
+      expect(find.text('10,00 ₺'), findsOneWidget);
+      final button = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Satışı Tamamla'),
+      );
+      expect(button.onPressed, isNull);
+    });
+
+    testWidgets('warns about selling more than the stock but allows it',
+        (tester) async {
+      await tester.pumpWidget(buildTestApp(platform: 'windows'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Barkod okutun veya yazın...'),
+        '8690001',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 7; i++) {
+        await tester.tap(find.byTooltip('Artır'));
+        await tester.pump();
+      }
+      expect(find.textContaining('Stokta 8 adet'), findsNothing);
+      await tester.tap(find.byTooltip('Artır'));
+      await tester.pump();
+      expect(find.text('Stokta 8 adet görünüyor'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Satışı Tamamla'));
+      await tester.pumpAndSettle();
+      expect(saleRepo.salesFor('biz-1'), hasLength(1));
+    });
   });
 }

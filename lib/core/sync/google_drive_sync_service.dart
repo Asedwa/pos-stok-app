@@ -2,12 +2,50 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:pos_stok_app/core/storage/local_storage_repositories.dart';
 import 'package:pos_stok_app/core/sync/google_drive_auth.dart';
+import 'package:pos_stok_app/core/sync/google_drive_exception.dart';
 import 'package:pos_stok_app/core/sync/sync_package.dart';
 
 /// File name stored in Google Drive's hidden `appDataFolder`.
-const String kGoogleDriveSyncFileName = 'pos_stok_sync_v1.json';
+///
+/// v1.2.1 and older use `pos_stok_sync_v1.json` and would drop the stock ledger
+/// when saving, so they must not share a file with newer versions.
+const String kGoogleDriveSyncFileName = 'pos_stok_sync_v2.json';
+
+/// Turns a failed Drive response into a message that says what to do.
+GoogleDriveException driveErrorFrom(int statusCode, String body) {
+  var reason = '';
+  try {
+    final error = (jsonDecode(body) as Map)['error'] as Map;
+    final details = error['errors'];
+    if (details is List && details.isNotEmpty) {
+      reason = '${(details.first as Map)['reason']}';
+    }
+  } on Object {
+    // Not a Google error document; the status code is all there is.
+  }
+  return GoogleDriveException(
+    switch (reason) {
+      'accessNotConfigured' || 'SERVICE_DISABLED' =>
+        'Google Cloud projesinde Google Drive API açık değil.',
+      'insufficientPermissions' || 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' =>
+        'Drive izni eksik. Bağlantıyı kesip yeniden bağlanın ve Google Drive kutusunu işaretleyin.',
+      'storageQuotaExceeded' => 'Google Drive depolama alanınız dolu.',
+      _ => 'Google Drive isteği başarısız (HTTP $statusCode'
+          '${reason.isEmpty ? '' : ', $reason'}).',
+    },
+  );
+}
+
+/// Outcome of the latest sync, for display in Settings.
+class GoogleDriveSyncStatus {
+  const GoogleDriveSyncStatus({this.lastSyncedAt, this.error});
+
+  final DateTime? lastSyncedAt;
+  final String? error;
+}
 
 /// Result of a completed pull-merge-push cycle with Google Drive.
 class GoogleDriveSyncResult {
@@ -68,9 +106,7 @@ class HttpGoogleDriveTransport implements GoogleDriveTransport {
       final res = await req.close().timeout(timeout);
       final body = await res.transform(utf8.decoder).join().timeout(timeout);
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw HttpException(
-          'Google Drive dosya listesi alınamadı (HTTP ${res.statusCode}).',
-        );
+        throw driveErrorFrom(res.statusCode, body);
       }
       final decoded = jsonDecode(body) as Map<String, dynamic>;
       final files = decoded['files'] as List<dynamic>? ?? const [];
@@ -95,9 +131,7 @@ class HttpGoogleDriveTransport implements GoogleDriveTransport {
       final res = await req.close().timeout(timeout);
       final body = await res.transform(utf8.decoder).join().timeout(timeout);
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw HttpException(
-          'Google Drive dosyası indirilemedi (HTTP ${res.statusCode}).',
-        );
+        throw driveErrorFrom(res.statusCode, body);
       }
       return body;
     } finally {
@@ -139,9 +173,7 @@ class HttpGoogleDriveTransport implements GoogleDriveTransport {
       final res = await req.close().timeout(timeout);
       final body = await res.transform(utf8.decoder).join().timeout(timeout);
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw HttpException(
-          'Google Drive dosyası oluşturulamadı (HTTP ${res.statusCode}).',
-        );
+        throw driveErrorFrom(res.statusCode, body);
       }
       final decoded = jsonDecode(body) as Map<String, dynamic>;
       return (decoded['id'] as String?) ?? '';
@@ -170,11 +202,9 @@ class HttpGoogleDriveTransport implements GoogleDriveTransport {
       req.contentLength = bodyBytes.length;
       req.add(bodyBytes);
       final res = await req.close().timeout(timeout);
-      await res.drain<void>().timeout(timeout);
+      final body = await res.transform(utf8.decoder).join().timeout(timeout);
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw HttpException(
-          'Google Drive dosyası güncellenemedi (HTTP ${res.statusCode}).',
-        );
+        throw driveErrorFrom(res.statusCode, body);
       }
     } finally {
       client.close(force: true);
@@ -196,60 +226,87 @@ class GoogleDriveSyncService {
   final GoogleDriveTransport _transport;
   final DateTime Function() _now;
 
-  /// Pulls remote `pos_stok_sync_v1.json` from Google Drive `appDataFolder`,
-  /// merges new products & unseen sales into [engine], then pushes the merged
-  /// snapshot back to Drive.
+  /// Latest sync outcome, including syncs started in the background.
+  final ValueNotifier<GoogleDriveSyncStatus> status =
+      ValueNotifier(const GoogleDriveSyncStatus());
+
+  Future<GoogleDriveSyncResult>? _running;
+
+  /// Pulls the shared file from Drive, merges it into [engine], then uploads
+  /// the result if Drive is missing anything. Overlapping calls share one run.
   Future<GoogleDriveSyncResult> syncNow({
     required LocalStorageEngine engine,
     required String devicePlatform,
-  }) async {
+  }) {
+    return _running ??= _syncAndReport(engine, devicePlatform)
+        .whenComplete(() => _running = null);
+  }
+
+  Future<GoogleDriveSyncResult> _syncAndReport(
+    LocalStorageEngine engine,
+    String devicePlatform,
+  ) async {
+    try {
+      final result = await _sync(engine, devicePlatform);
+      status.value = GoogleDriveSyncStatus(lastSyncedAt: result.syncedAt);
+      return result;
+    } on Object catch (error) {
+      status.value = GoogleDriveSyncStatus(
+        lastSyncedAt: status.value.lastSyncedAt,
+        error: error is SocketException || error is TimeoutException
+            ? 'İnternet bağlantısı yok; bağlantı gelince eşitlenecek.'
+            : '$error',
+      );
+      rethrow;
+    }
+  }
+
+  Future<GoogleDriveSyncResult> _sync(
+    LocalStorageEngine engine,
+    String devicePlatform,
+  ) async {
     final accessToken = await authService.getValidAccessToken();
     if (accessToken == null || accessToken.isEmpty) {
-      throw StateError('Önce Google Drive hesabınızı bağlayın.');
+      throw GoogleDriveException('Önce Google Drive hesabınızı bağlayın.');
     }
 
-    final existingFileId = await _transport.findSyncFileId(accessToken);
+    final fileId = await _transport.findSyncFileId(accessToken) ?? '';
+    SyncPackage? remote;
     var mergeResult = const SyncMergeResult(
       addedProducts: 0,
       updatedProducts: 0,
       appliedSales: 0,
       totalStockDeducted: 0,
     );
-
-    if (existingFileId != null && existingFileId.isNotEmpty) {
-      final rawRemote =
-          await _transport.downloadFileContent(accessToken, existingFileId);
-      if (rawRemote.trim().isNotEmpty) {
-        final remotePackage = SyncPackage.fromJsonString(rawRemote);
-        mergeResult = await mergeSyncPackageIntoLocal(
-          engine: engine,
-          incoming: remotePackage,
-        );
+    if (fileId.isNotEmpty) {
+      final raw = await _transport.downloadFileContent(accessToken, fileId);
+      if (raw.trim().isNotEmpty) {
+        remote = SyncPackage.fromJsonString(raw);
+        mergeResult = await engine.merge(remote);
       }
     }
 
     final syncedAt = _now();
-    final mergedProducts = engine.currentProducts();
-    final mergedSales = engine.currentSales();
-    final uploadPackage = SyncPackage(
+    final package = SyncPackage.fromEngine(
+      engine,
       exportedAt: syncedAt,
       devicePlatform: devicePlatform,
-      products: mergedProducts,
-      sales: mergedSales,
     );
-    final uploadJson = uploadPackage.toJsonString();
-
-    if (existingFileId != null && existingFileId.isNotEmpty) {
-      await _transport.updateSyncFile(accessToken, existingFileId, uploadJson);
-    } else {
-      await _transport.createSyncFile(accessToken, uploadJson);
+    if (fileId.isEmpty) {
+      await _transport.createSyncFile(accessToken, package.toJsonString());
+    } else if (remote == null || !package.hasSameContentAs(remote)) {
+      await _transport.updateSyncFile(
+        accessToken,
+        fileId,
+        package.toJsonString(),
+      );
     }
 
     return GoogleDriveSyncResult(
       mergeResult: mergeResult,
       syncedAt: syncedAt,
-      uploadedProductCount: mergedProducts.length,
-      uploadedSaleCount: mergedSales.length,
+      uploadedProductCount: package.products.length,
+      uploadedSaleCount: package.sales.length,
     );
   }
 }

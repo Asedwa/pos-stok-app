@@ -5,6 +5,7 @@ import 'package:pos_stok_app/core/formatting/currency_formatter.dart';
 import 'package:pos_stok_app/features/sales/domain/sale.dart';
 import 'package:pos_stok_app/features/sales/presentation/sales_controller.dart';
 import 'package:pos_stok_app/features/stock/domain/product.dart';
+import 'package:pos_stok_app/features/stock/presentation/stock_providers.dart';
 
 /// POS Sales Mode screen supporting hardware/camera/manual barcode entry,
 /// live cart management, change calculation, and checkout with stock decrement.
@@ -83,6 +84,12 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
     final state = ref.watch(salesControllerProvider);
     final controller = ref.read(salesControllerProvider.notifier);
     final isAndroid = ref.watch(devicePlatformProvider) == 'android';
+    final stockByBarcode = {
+      for (final product
+          in ref.watch(productsStreamProvider).asData?.value ??
+              const <Product>[])
+        product.barcode: product.stockQuantity,
+    };
 
     return HardwareBarcodeListener(
       onBarcodeScanned: controller.onBarcodeScanned,
@@ -104,6 +111,7 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
 
               final cartList = _CartListSection(
                 items: state.cart.items,
+                stockByBarcode: stockByBarcode,
                 isSubmitting: state.isSubmitting,
                 onUpdateQuantity: controller.updateQuantity,
               );
@@ -163,6 +171,8 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
                         itemBuilder: (context, index) {
                           return _CartItemCard(
                             item: state.cart.items[index],
+                            stockQuantity: stockByBarcode[
+                                state.cart.items[index].barcode],
                             isSubmitting: state.isSubmitting,
                             onUpdateQuantity: controller.updateQuantity,
                           );
@@ -478,11 +488,13 @@ class _CompletedSaleBanner extends StatelessWidget {
 class _CartListSection extends StatelessWidget {
   const _CartListSection({
     required this.items,
+    required this.stockByBarcode,
     required this.isSubmitting,
     required this.onUpdateQuantity,
   });
 
   final List<CartItem> items;
+  final Map<String, int> stockByBarcode;
   final bool isSubmitting;
   final void Function(String barcode, int qty) onUpdateQuantity;
 
@@ -498,6 +510,7 @@ class _CartListSection extends StatelessWidget {
       itemBuilder: (context, index) {
         return _CartItemCard(
           item: items[index],
+          stockQuantity: stockByBarcode[items[index].barcode],
           isSubmitting: isSubmitting,
           onUpdateQuantity: onUpdateQuantity,
         );
@@ -536,17 +549,22 @@ class _EmptyCartState extends StatelessWidget {
 class _CartItemCard extends StatelessWidget {
   const _CartItemCard({
     required this.item,
+    required this.stockQuantity,
     required this.isSubmitting,
     required this.onUpdateQuantity,
   });
 
   final CartItem item;
+
+  /// Recorded stock, or `null` when unknown.
+  final int? stockQuantity;
   final bool isSubmitting;
   final void Function(String barcode, int qty) onUpdateQuantity;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final stock = stockQuantity;
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -570,6 +588,16 @@ class _CartItemCard extends StatelessWidget {
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
+                  if (stock != null && item.quantity > stock)
+                    Text(
+                      stock > 0
+                          ? 'Stokta $stock adet görünüyor'
+                          : 'Stokta görünmüyor',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -644,7 +672,8 @@ class _CheckoutSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final change = cart.changeAmount;
-    final hasShortage = change != null && change < 0;
+    final shortage = cart.shortageAmount;
+    final hasShortage = shortage > 0;
 
     return Card(
       margin: EdgeInsets.zero,
@@ -700,7 +729,7 @@ class _CheckoutSummaryCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      'Para Üstü',
+                      hasShortage ? 'Eksik Tutar' : 'Para Üstü',
                       style: theme.textTheme.titleSmall,
                     ),
                   ),
@@ -710,7 +739,7 @@ class _CheckoutSummaryCard extends StatelessWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerRight,
                       child: Text(
-                        formatTry(change),
+                        formatTry(hasShortage ? shortage : change),
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.bold,
                           color: hasShortage
@@ -726,7 +755,9 @@ class _CheckoutSummaryCard extends StatelessWidget {
             const SizedBox(height: 12),
             FilledButton(
               onPressed:
-                  cart.items.isEmpty || isSubmitting ? null : onCompleteSale,
+                  cart.items.isEmpty || isSubmitting || hasShortage
+                      ? null
+                      : onCompleteSale,
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 14),
               ),
